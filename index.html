@@ -187,7 +187,8 @@ async function translate(text, from, to) {
     const out = d[0].map(x => x[0]).join('');
     if (out) return out;
     throw 0;
-  } catch {
+  } catch (e1) {
+    console.warn('Google falló', e1);
     const u = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${from}|${to}`;
     const r = await fetch(u);
     const d = await r.json();
@@ -257,22 +258,33 @@ function listen(lang) {
   let finalText = '';
   listening = lang; setMicUI();
   status(lang === 'es' ? 'Escuchando en español…' : 'Hallgatom… (escuchando en húngaro)');
+  let heard = '', silenceT = null, gotAudio = false;
+  rec.onaudiostart = () => { gotAudio = true; status(lang === 'es' ? 'Micrófono abierto · habla ahora' : 'Mikrofon nyitva · beszéljen'); };
+  rec.onspeechstart = () => status(lang === 'es' ? 'Te oigo…' : 'Hallom…');
   rec.onresult = e => {
     let interim = ''; finalText = '';
     for (const r of e.results) r.isFinal ? finalText += r[0].transcript : interim += r[0].transcript;
-    showLive((finalText + ' ' + interim).trim(), lang);
+    heard = (finalText + ' ' + interim).trim();
+    showLive(heard, lang);
+    // Safari en iPhone a veces nunca marca el resultado como final: cortamos tras 1,5 s de silencio
+    clearTimeout(silenceT);
+    silenceT = setTimeout(() => { try { rec && rec.stop(); } catch {} }, 1500);
   };
   rec.onerror = e => {
     if (e.error === 'not-allowed') { auto = false; syncAuto(); status('Permiso de micrófono denegado (not-allowed): revisa el permiso del micrófono para esta web'); }
     else if (e.error === 'service-not-allowed') { auto = false; syncAuto(); status('Reconocimiento de voz bloqueado (service-not-allowed): activa Dictado en Ajustes y usa Safari'); }
+    else if (e.error === 'audio-capture') status('No llega audio del micrófono (audio-capture). Prueba sin auriculares.');
+    else if (e.error === 'network') status('El reconocimiento de voz necesita internet (network)');
+    else if (e.error === 'language-not-supported') status('Idioma no disponible para dictado: añádelo en Ajustes → General → Teclado → Idiomas de dictado');
     else if (e.error !== 'no-speech' && e.error !== 'aborted') status('Error de micrófono: ' + e.error);
   };
   rec.onend = () => {
+    clearTimeout(silenceT);
     rec = null; listening = null; setMicUI(); removeLive();
-    const text = finalText.trim();
+    const text = (finalText.trim() || heard).trim();   // si no hubo resultado "final", usamos lo último oído
     if (text) { silentTries = 0; handle(text, lang); }
     else if (auto && silentTries++ < 6) listen(lang);   // en modo automático sigue esperando su turno
-    else { silentTries = 0; status('No he oído nada. Pulsa para hablar.'); }
+    else { silentTries = 0; if (!/Error|denegado|bloqueado|audio|internet|Idioma/.test($('status').textContent)) status(gotAudio ? 'Micrófono abierto pero no he entendido nada. Habla más cerca o prueba sin auriculares.' : 'El micrófono no llegó a abrirse. Pulsa otra vez.'); }
   };
   try { rec.start(); } catch { status('No se pudo abrir el micrófono'); }
 }
@@ -285,7 +297,7 @@ async function handle(text, from) {
   history.push(m); render();
   status('Traduciendo…');
   try { m.out = await translate(text, from, to); }
-  catch { m.out = '⚠ No se pudo traducir (¿sin conexión?)'; render(); busy = false; status('Error de traducción'); return; }
+  catch (err) { m.out = '⚠ No se pudo traducir: ' + (err?.message || err); render(); busy = false; status('Error de traducción'); return; }
   render();
   await speak(m.out, to);
   busy = false;
@@ -315,7 +327,7 @@ function render() {
 /* ---------- eventos ---------- */
 document.addEventListener('click', e => {
   const mic = e.target.closest('.mic');
-  if (mic) { const l = mic.dataset.lang; listening === l ? stopListening() : listen(l); if (listening !== l) status('Listo'); return; }
+  if (mic) { const l = mic.dataset.lang; if (listening === l && rec) { try { rec.stop(); } catch {} } else listen(l); return; }
   const p = e.target.closest('[data-play]');
   if (p) { const m = history[+p.dataset.play]; speak(m.out, other(m.from)).then(() => status('Listo')); return; }
   const c = e.target.closest('[data-copy]');
