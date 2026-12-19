@@ -263,7 +263,8 @@ function listen(lang) {
     showLive((finalText + ' ' + interim).trim(), lang);
   };
   rec.onerror = e => {
-    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { auto = false; syncAuto(); status('Permiso de micrófono denegado'); }
+    if (e.error === 'not-allowed') { auto = false; syncAuto(); status('Permiso de micrófono denegado (not-allowed): revisa el permiso del micrófono para esta web'); }
+    else if (e.error === 'service-not-allowed') { auto = false; syncAuto(); status('Reconocimiento de voz bloqueado (service-not-allowed): activa Dictado en Ajustes y usa Safari'); }
     else if (e.error !== 'no-speech' && e.error !== 'aborted') status('Error de micrófono: ' + e.error);
   };
   rec.onend = () => {
