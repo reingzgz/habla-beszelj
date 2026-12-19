@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Habla · Beszélj</title>
+<meta name="description" content="Traductor de conversación español ⇄ húngaro por voz, pensado para usar con auriculares Bluetooth.">
+<meta name="theme-color" content="#14231c">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+  --bg:light-dark(#f4f1ea,#101a15);--card:light-dark(#fff,#1a2a22);--ink:light-dark(#13201a,#eef3ef);--mute:light-dark(#5d6b63,#9db0a5);
+  --es:#c8102e;--es2:#ffc400;--hu:#2e7d4f;--line:light-dark(#e2ddd2,#2a3d33)}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;overflow:hidden;
+  padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer;border:0;background:none;min-height:44px}
+:focus-visible{outline:3px solid var(--es2);outline-offset:2px}
+h1,h2{font-family:"Space Grotesk",sans-serif;font-weight:700;line-height:1.05;margin:0}
+.app{display:flex;flex-direction:column;height:100%;max-width:760px;margin:0 auto}
+header{display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--line)}
+header h1{font-size:22px;flex:1}
+header h1 span{color:var(--es)}header h1 b{color:var(--hu)}
+.icon{width:44px;border-radius:12px;display:grid;place-items:center}
+.icon:hover{background:var(--line)}
+.icon svg{width:22px;height:22px}
+.seg{display:flex;background:var(--line);border-radius:12px;padding:3px}
+.seg button{padding:0 12px;border-radius:9px;font-size:14px;min-height:38px}
+.seg button[aria-pressed=true]{background:var(--card);font-weight:600;box-shadow:0 1px 3px #0002}
+
+/* chat */
+#log{flex:1;overflow-y:auto;padding:16px 14px;display:flex;flex-direction:column;gap:12px}
+.empty{margin:auto;text-align:center;color:var(--mute);max-width:420px}
+.empty h2{font-size:32px;color:var(--ink);margin-bottom:10px}
+.msg{max-width:88%;background:var(--card);border-radius:18px;padding:10px 14px;border:1px solid var(--line)}
+.msg.es{align-self:flex-start;border-left:5px solid var(--es)}
+.msg.hu{align-self:flex-end;border-right:5px solid var(--hu)}
+.msg .o{color:var(--mute);font-size:14px}
+.msg .t{font-size:19px;font-weight:600;margin-top:2px}
+.msg .row{display:flex;gap:6px;align-items:center;margin-top:4px;font-size:13px;color:var(--mute)}
+.msg .row button{min-height:32px;padding:0 8px;border-radius:8px;border:1px solid var(--line);font-size:13px}
+.live{font-style:italic;opacity:.75}
+
+/* controles */
+.ctl{border-top:1px solid var(--line);padding:10px 14px 14px;display:grid;gap:10px;background:var(--bg)}
+.status{text-align:center;font-size:14px;color:var(--mute);min-height:21px}
+.mics{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.mic{border-radius:22px;min-height:92px;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-weight:600;position:relative;transition:transform .15s}
+.mic small{font-weight:400;opacity:.9;font-size:13px}
+.mic svg{width:30px;height:30px}
+.mic.es{background:linear-gradient(160deg,var(--es),#8e0b20)}
+.mic.hu{background:linear-gradient(160deg,var(--hu),#1c5534)}
+.mic.on{transform:scale(1.03);box-shadow:0 0 0 5px var(--es2)}
+.mic.on::after{content:"";position:absolute;inset:-5px;border-radius:26px;border:3px solid var(--es2);animation:p 1.2s infinite}
+@keyframes p{to{inset:-16px;opacity:0}}
+.opts{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
+.chip{border:1px solid var(--line);border-radius:999px;padding:0 14px;font-size:14px;display:inline-flex;align-items:center;gap:6px;background:var(--card)}
+.chip[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+form.type{display:flex;gap:8px}
+form.type input{flex:1;font-size:16px;border:1px solid var(--line);background:var(--card);border-radius:12px;padding:0 12px;min-height:44px}
+form.type select{border:1px solid var(--line);background:var(--card);border-radius:12px;padding:0 6px}
+form.type button{background:var(--ink);color:var(--bg);border-radius:12px;padding:0 14px;font-weight:600}
+
+/* cara a cara */
+#face{flex:1;display:none;grid-template-rows:1fr 1fr;min-height:0}
+.app.f2f #face{display:grid}.app.f2f #log,.app.f2f .ctl .mics,.app.f2f form.type{display:none}
+.half{display:flex;flex-direction:column;padding:16px;gap:12px;min-height:0}
+.half.top{transform:rotate(180deg);background:color-mix(in srgb,var(--hu) 14%,var(--bg));border-bottom:2px dashed var(--line)}
+.half.bot{background:color-mix(in srgb,var(--es) 10%,var(--bg))}
+.half .say{flex:1;overflow-y:auto;font-family:"Space Grotesk",sans-serif;font-size:clamp(24px,6vw,40px);line-height:1.15;display:flex;align-items:center;justify-content:center;text-align:center}
+.half .mic{min-height:76px}
+
+dialog{border:0;border-radius:20px;background:var(--card);color:var(--ink);width:min(520px,94vw);padding:20px}
+dialog::backdrop{background:#0008}
+dialog h2{font-size:26px;margin-bottom:14px}
+dialog label{display:grid;gap:4px;margin-bottom:14px;font-size:14px;color:var(--mute)}
+dialog select,dialog input[type=range]{width:100%;min-height:44px;font-size:16px;border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:0 8px}
+dialog .check{display:flex;align-items:center;gap:10px;color:var(--ink);font-size:15px}
+dialog .check input{width:22px;height:22px}
+dialog .help{font-size:13px;color:var(--mute);border-top:1px solid var(--line);padding-top:12px}
+dialog .close{background:var(--ink);color:var(--bg);border-radius:12px;width:100%;font-weight:600;margin-top:8px}
+.warn{background:#ffc40033;border:1px solid var(--es2);border-radius:12px;padding:10px 12px;font-size:14px;margin:10px 14px 0}
+@media(prefers-reduced-motion:reduce){.mic.on::after{animation:none}.mic{transition:none}}
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <header>
+    <h1><span>Habla</span> · <b>Beszélj</b></h1>
+    <div class="seg" role="group" aria-label="Vista">
+      <button id="vChat" aria-pressed="true">Chat</button>
+      <button id="vFace" aria-pressed="false">Cara a cara</button>
+    </div>
+    <button class="icon" id="openSet" aria-label="Ajustes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
+  </header>
+  <div id="warn"></div>
+
+  <main id="log" aria-live="polite">
+    <div class="empty" id="empty">
+      <h2>Pulsa y habla</h2>
+      <p>Toca <b>Español</b> para hablar tú, o <b>Magyar</b> para que hable tu interlocutor. La traducción se lee en voz alta.</p>
+      <p>Con <b>Conversación automática</b> la app escucha al otro idioma en cuanto termina de hablar, por turnos, sin tocar nada.</p>
+    </div>
+  </main>
+
+  <section id="face" aria-label="Modo cara a cara">
+    <div class="half top">
+      <div class="say" id="sayHu">Nyomja meg a gombot, és beszéljen.</div>
+      <button class="mic hu" data-lang="hu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/></svg>Magyar<small>Beszéljen</small></button>
+    </div>
+    <div class="half bot">
+      <div class="say" id="sayEs">Pulsa el botón y habla.</div>
+      <button class="mic es" data-lang="es"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/></svg>Español<small>Habla</small></button>
+    </div>
+  </section>
+
+  <section class="ctl">
+    <div class="status" id="status">Listo</div>
+    <div class="mics">
+      <button class="mic es" data-lang="es"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/></svg>Español<small>Tú hablas → húngaro</small></button>
+      <button class="mic hu" data-lang="hu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/></svg>Magyar<small>Ő beszél → español</small></button>
+    </div>
+    <div class="opts">
+      <button class="chip" id="auto" aria-pressed="false">Conversación automática</button>
+      <button class="chip" id="bt" aria-pressed="false">Botón de auriculares</button>
+      <button class="chip" id="clear">Borrar</button>
+    </div>
+    <form class="type" id="typeForm">
+      <select id="typeLang" aria-label="Idioma del texto"><option value="es">ES</option><option value="hu">HU</option></select>
+      <input id="typeText" placeholder="O escribe aquí…" autocomplete="off">
+      <button>Traducir</button>
+    </form>
+  </section>
+</div>
+
+<dialog id="set">
+  <h2>Ajustes</h2>
+  <label>Variante de español que reconoce
+    <select id="esVariant">
+      <option value="es-ES">España</option><option value="es-MX">México</option><option value="es-AR">Argentina</option>
+      <option value="es-CO">Colombia</option><option value="es-US">EE. UU.</option>
+    </select>
+  </label>
+  <label>Voz en español<select id="voiceEs"></select></label>
+  <label>Voz en húngaro<select id="voiceHu"></select></label>
+  <label>Velocidad de lectura: <span id="rateVal">1.0</span>×<input type="range" id="rate" min="0.6" max="1.4" step="0.1" value="1"></label>
+  <label class="check"><input type="checkbox" id="speakOn" checked> Leer en voz alta las traducciones</label>
+  <label class="check"><input type="checkbox" id="speakEs" checked> Leer también lo traducido al español (lo que oyes tú)</label>
+  <p class="help"><b>Auriculares Bluetooth:</b> conéctalos antes de abrir la app. El micrófono y la voz salen por los auriculares. Con <i>Botón de auriculares</i> activado: play/pausa = hablar en el turno siguiente, ⏭ = Magyar, ⏮ = Español (depende del modelo de auricular).</p>
+  <button class="close" id="closeSet">Hecho</button>
+</dialog>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const synth = window.speechSynthesis;
+const LS = 'habla-beszelj';
+let cfg = {esVariant:'es-ES', voiceEs:'', voiceHu:'', rate:1, speakOn:true, speakEs:true};
+try { Object.assign(cfg, JSON.parse(localStorage.getItem(LS) || '{}')); } catch {}
+const save = () => { try { localStorage.setItem(LS, JSON.stringify(cfg)); } catch {} };
+
+let rec = null, listening = null, auto = false, nextLang = 'es', busy = false, history = [], silentTries = 0;
+const other = l => l === 'es' ? 'hu' : 'es';
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const status = t => $('status').textContent = t;
+
+/* ---------- avisos de compatibilidad ---------- */
+const warns = [];
+if (!SR) warns.push('Este navegador no tiene reconocimiento de voz. Usa <b>Chrome</b> (Android o escritorio) o Safari en iPhone. Mientras, puedes escribir.');
+if (!window.isSecureContext) warns.push('El micrófono solo funciona en <b>https://</b> o en localhost.');
+const showWarns = () => $('warn').innerHTML = warns.map(w => `<div class="warn">${w}</div>`).join('');
+showWarns();
+
+/* ---------- traducción ---------- */
+async function translate(text, from, to) {
+  try {
+    const u = `https://translate.googleapis.com/translate_a/single?client=gtx&dt=t&sl=${from}&tl=${to}&q=${encodeURIComponent(text)}`;
+    const r = await fetch(u);
+    if (!r.ok) throw 0;
+    const d = await r.json();
+    const out = d[0].map(x => x[0]).join('');
+    if (out) return out;
+    throw 0;
+  } catch {
+    const u = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${from}|${to}`;
+    const r = await fetch(u);
+    const d = await r.json();
+    if (d.responseData?.translatedText) return d.responseData.translatedText;
+    throw new Error('sin traducción');
+  }
+}
+
+/* ---------- voces ---------- */
+function voicesFor(prefix) { return synth ? synth.getVoices().filter(v => v.lang.toLowerCase().startsWith(prefix)) : []; }
+function fillVoices() {
+  for (const [id, pre] of [['voiceEs','es'],['voiceHu','hu']]) {
+    const list = voicesFor(pre);
+    $(id).innerHTML = '<option value="">Automática</option>' + list.map(v => `<option value="${esc(v.name)}">${esc(v.name)} (${esc(v.lang)})</option>`).join('');
+    $(id).value = cfg[id] && list.some(v => v.name === cfg[id]) ? cfg[id] : '';
+  }
+  if (synth && synth.getVoices().length && !voicesFor('hu').length && !warns.some(w => w.includes('magyar'))) {
+    warns.push('No hay voz húngara (magyar) instalada: la traducción al húngaro se verá pero quizá no se oiga. En Android: Ajustes → Texto a voz → Google → instalar datos de voz «Magyar».');
+    showWarns();
+  }
+}
+if (synth) { fillVoices(); synth.onvoiceschanged = fillVoices; }
+
+function speak(text, lang) {
+  return new Promise(res => {
+    if (!synth || !cfg.speakOn || (lang === 'es' && !cfg.speakEs)) return res();
+    synth.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = lang === 'es' ? cfg.esVariant : 'hu-HU';
+    const want = cfg[lang === 'es' ? 'voiceEs' : 'voiceHu'];
+    const list = voicesFor(lang);
+    u.voice = list.find(v => v.name === want) || list.find(v => /google/i.test(v.name)) || list[0] || null;
+    u.rate = cfg.rate;
+    const t = setTimeout(res, 30000);
+    u.onend = u.onerror = () => { clearTimeout(t); res(); };
+    status(lang === 'hu' ? 'Leyendo en húngaro…' : 'Leyendo en español…');
+    synth.speak(u);
+  });
+}
+
+/* ---------- reconocimiento ---------- */
+function setMicUI() {
+  document.querySelectorAll('.mic').forEach(b => b.classList.toggle('on', b.dataset.lang === listening));
+}
+function stopListening() {
+  if (rec) { rec.onend = null; try { rec.abort(); } catch {} rec = null; }
+  listening = null; setMicUI(); removeLive();
+}
+function removeLive() { document.querySelector('.msg.live')?.remove(); }
+function showLive(text, lang) {
+  if (document.getElementById('app').classList.contains('f2f')) { $(lang === 'es' ? 'sayEs' : 'sayHu').textContent = text; return; }
+  let el = document.querySelector('.msg.live');
+  if (!el) { el = document.createElement('div'); $('log').append(el); }
+  el.className = `msg ${lang} live`;
+  el.innerHTML = `<div class="t">${esc(text)}…</div>`;
+  $('empty')?.remove();
+  $('log').scrollTop = $('log').scrollHeight;
+}
+
+function listen(lang) {
+  if (!SR) { status('Reconocimiento de voz no disponible'); return; }
+  if (synth) synth.cancel();
+  stopListening();
+  rec = new SR();
+  rec.lang = lang === 'es' ? cfg.esVariant : 'hu-HU';
+  rec.interimResults = true; rec.continuous = false; rec.maxAlternatives = 1;
+  let finalText = '';
+  listening = lang; setMicUI();
+  status(lang === 'es' ? 'Escuchando en español…' : 'Hallgatom… (escuchando en húngaro)');
+  rec.onresult = e => {
+    let interim = ''; finalText = '';
+    for (const r of e.results) r.isFinal ? finalText += r[0].transcript : interim += r[0].transcript;
+    showLive((finalText + ' ' + interim).trim(), lang);
+  };
+  rec.onerror = e => {
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { auto = false; syncAuto(); status('Permiso de micrófono denegado'); }
+    else if (e.error !== 'no-speech' && e.error !== 'aborted') status('Error de micrófono: ' + e.error);
+  };
+  rec.onend = () => {
+    rec = null; listening = null; setMicUI(); removeLive();
+    const text = finalText.trim();
+    if (text) { silentTries = 0; handle(text, lang); }
+    else if (auto && silentTries++ < 6) listen(lang);   // en modo automático sigue esperando su turno
+    else { silentTries = 0; status('No he oído nada. Pulsa para hablar.'); }
+  };
+  try { rec.start(); } catch { status('No se pudo abrir el micrófono'); }
+}
+
+/* ---------- flujo principal ---------- */
+async function handle(text, from) {
+  const to = other(from);
+  busy = true;
+  const m = {from, text, out: '…', t: Date.now()};
+  history.push(m); render();
+  status('Traduciendo…');
+  try { m.out = await translate(text, from, to); }
+  catch { m.out = '⚠ No se pudo traducir (¿sin conexión?)'; render(); busy = false; status('Error de traducción'); return; }
+  render();
+  await speak(m.out, to);
+  busy = false;
+  nextLang = to;
+  if (auto) listen(to); else status('Listo · siguiente turno: ' + (to === 'es' ? 'Español' : 'Magyar'));
+}
+
+function render() {
+  const log = $('log');
+  if (!history.length) return;
+  $('empty')?.remove();
+  const live = document.querySelector('.msg.live');
+  log.innerHTML = history.map((m, i) => `
+    <div class="msg ${m.from}">
+      <div class="o">${m.from === 'es' ? '🇪🇸' : '🇭🇺'} ${esc(m.text)}</div>
+      <div class="t" lang="${other(m.from)}">${esc(m.out)}</div>
+      <div class="row"><button data-play="${i}">▶ Repetir</button><button data-copy="${i}">Copiar</button></div>
+    </div>`).join('');
+  if (live) log.append(live);
+  log.scrollTop = log.scrollHeight;
+  const last = history[history.length - 1];
+  // cara a cara: cada mitad muestra el último mensaje en su idioma
+  $('sayHu').textContent = last.from === 'hu' ? last.text : last.out;
+  $('sayEs').textContent = last.from === 'es' ? last.text : last.out;
+}
+
+/* ---------- eventos ---------- */
+document.addEventListener('click', e => {
+  const mic = e.target.closest('.mic');
+  if (mic) { const l = mic.dataset.lang; listening === l ? stopListening() : listen(l); if (listening !== l) status('Listo'); return; }
+  const p = e.target.closest('[data-play]');
+  if (p) { const m = history[+p.dataset.play]; speak(m.out, other(m.from)).then(() => status('Listo')); return; }
+  const c = e.target.closest('[data-copy]');
+  if (c) { navigator.clipboard?.writeText(history[+c.dataset.copy].out).then(() => { c.textContent = 'Copiado'; }, () => {}); }
+});
+
+function syncAuto() { $('auto').setAttribute('aria-pressed', auto); }
+$('auto').onclick = () => {
+  auto = !auto; syncAuto();
+  if (auto && !listening && !busy) listen(nextLang);
+  if (!auto) { stopListening(); status('Listo'); }
+};
+$('clear').onclick = () => { history = []; stopListening(); $('log').innerHTML = ''; status('Listo'); $('sayEs').textContent = 'Pulsa el botón y habla.'; $('sayHu').textContent = 'Nyomja meg a gombot, és beszéljen.'; };
+
+$('typeForm').onsubmit = e => {
+  e.preventDefault();
+  const t = $('typeText').value.trim();
+  if (!t) return;
+  $('typeText').value = '';
+  handle(t, $('typeLang').value);
+};
+
+const setView = f2f => {
+  $('app').classList.toggle('f2f', f2f);
+  $('vChat').setAttribute('aria-pressed', !f2f); $('vFace').setAttribute('aria-pressed', f2f);
+};
+$('vChat').onclick = () => setView(false);
+$('vFace').onclick = () => setView(true);
+
+/* ---------- ajustes ---------- */
+$('openSet').onclick = () => { fillVoices(); $('set').showModal(); };
+$('closeSet').onclick = () => $('set').close();
+$('esVariant').value = cfg.esVariant; $('rate').value = cfg.rate; $('rateVal').textContent = (+cfg.rate).toFixed(1);
+$('speakOn').checked = cfg.speakOn; $('speakEs').checked = cfg.speakEs;
+for (const id of ['esVariant','voiceEs','voiceHu']) $(id).onchange = () => { cfg[id] = $(id).value; save(); };
+$('rate').oninput = () => { cfg.rate = +$('rate').value; $('rateVal').textContent = cfg.rate.toFixed(1); save(); };
+$('speakOn').onchange = () => { cfg.speakOn = $('speakOn').checked; save(); };
+$('speakEs').onchange = () => { cfg.speakEs = $('speakEs').checked; save(); };
+
+/* ---------- botón de los auriculares (Media Session) ----------
+   El navegador solo entrega play/pausa/pistas si hay un audio "sonando",
+   así que reproducimos un audio silencioso en bucle mientras está activo. */
+let silent = null;
+function silentWav() {
+  const sr = 8000, n = sr, b = new ArrayBuffer(44 + n), v = new DataView(b);
+  const w = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  w(0,'RIFF'); v.setUint32(4, 36 + n, true); w(8,'WAVEfmt '); v.setUint32(16,16,true); v.setUint16(20,1,true); v.setUint16(22,1,true);
+  v.setUint32(24,sr,true); v.setUint32(28,sr,true); v.setUint16(32,1,true); v.setUint16(34,8,true); w(36,'data'); v.setUint32(40,n,true);
+  for (let i = 0; i < n; i++) v.setUint8(44 + i, 128);
+  return URL.createObjectURL(new Blob([b], {type:'audio/wav'}));
+}
+$('bt').onclick = async () => {
+  const on = $('bt').getAttribute('aria-pressed') !== 'true';
+  if (!('mediaSession' in navigator)) { status('Tu navegador no admite botones multimedia'); return; }
+  if (on) {
+    silent = silent || Object.assign(new Audio(silentWav()), {loop: true});
+    try { await silent.play(); } catch { status('No se pudo activar'); return; }
+    navigator.mediaSession.metadata = new MediaMetadata({title: 'Habla · Beszélj', artist: 'Traductor ES ⇄ HU'});
+    const toggle = () => listening ? stopListening() : listen(nextLang);
+    navigator.mediaSession.setActionHandler('play', toggle);
+    navigator.mediaSession.setActionHandler('pause', toggle);
+    navigator.mediaSession.setActionHandler('nexttrack', () => listen('hu'));
+    navigator.mediaSession.setActionHandler('previoustrack', () => listen('es'));
+    status('Botón de auriculares activo');
+  } else {
+    silent?.pause();
+    for (const a of ['play','pause','nexttrack','previoustrack']) navigator.mediaSession.setActionHandler(a, null);
+    status('Listo');
+  }
+  $('bt').setAttribute('aria-pressed', on);
+};
+
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+</script>
+</body>
+</html>

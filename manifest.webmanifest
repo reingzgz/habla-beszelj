@@ -1,0 +1,10 @@
+{
+  "name": "Habla · Beszélj — Traductor ES ⇄ HU",
+  "short_name": "Habla·Beszélj",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#14231c",
+  "theme_color": "#14231c",
+  "lang": "es",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}
