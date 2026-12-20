@@ -357,6 +357,7 @@ function keyboardHint() {
 /* ---------- flujo principal ---------- */
 async function handle(text, from) {
   const to = other(from);
+  stopListening();   // con el micrófono abierto, el iPhone no saca la voz por el altavoz
   busy = true;
   const m = {from, text, out: '…', t: Date.now()};
   history.push(m); render();
