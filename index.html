@@ -153,6 +153,9 @@ dialog .close{background:var(--ink);color:var(--bg);border-radius:12px;width:100
   <label class="check"><input type="checkbox" id="speakOn" checked> Leer en voz alta las traducciones</label>
   <label class="check"><input type="checkbox" id="speakEs" checked> Leer también lo traducido al español (lo que oyes tú)</label>
   <p class="help"><b>Auriculares Bluetooth:</b> conéctalos antes de abrir la app. El micrófono y la voz salen por los auriculares. Con <i>Botón de auriculares</i> activado: play/pausa = hablar en el turno siguiente, ⏭ = Magyar, ⏮ = Español (depende del modelo de auricular).</p>
+  <details class="help"><summary>Diagnóstico (si algo falla, haz captura de esto)</summary>
+    <pre id="diag" style="white-space:pre-wrap;font-size:12px;max-height:40vh;overflow:auto;margin:8px 0 0"></pre>
+  </details>
   <button class="close" id="closeSet">Hecho</button>
 </dialog>
 
@@ -214,50 +217,65 @@ function fillVoices() {
 }
 if (synth) { fillVoices(); synth.onvoiceschanged = fillVoices; }
 
-// iPhone solo deja hablar a una web si la primera locución nace de un toque del usuario
+/* ---------- diagnóstico (Ajustes → Diagnóstico) ---------- */
+const dlog = [];
+function dbg(msg) {
+  const t = new Date(); const ts = t.toTimeString().slice(0, 8) + '.' + String(t.getMilliseconds()).padStart(3, '0');
+  dlog.push(ts + '  ' + msg); if (dlog.length > 80) dlog.shift();
+  const el = $('diag'); if (el) el.textContent = dlog.join('\n');
+}
+
+/* ---------- voz (lectura en voz alta) ----------
+   iPhone: la primera locución tiene que nacer de un toque, y llamar a cancel()
+   justo antes de speak() puede hacer que la locución nueva se pierda. */
 let ttsUnlocked = false;
 function unlockTTS() {
   if (ttsUnlocked || !synth) return;
   ttsUnlocked = true;
-  const u = new SpeechSynthesisUtterance(' '); u.volume = 0; synth.speak(u);
+  const u = new SpeechSynthesisUtterance('.'); u.volume = 0; u.rate = 2;
+  synth.speak(u); dbg('voz desbloqueada');
 }
 addEventListener('pointerdown', unlockTTS, true);
+addEventListener('touchend', unlockTTS, true);
 addEventListener('keydown', unlockTTS, true);
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
-async function speak(text, lang) {
+async function speak(text, lang, fromTap = false) {
   if (!synth || !cfg.speakOn || (lang === 'es' && !cfg.speakEs)) return;
-  if (IOS) await wait(400);            // deja que el iPhone pase de "grabar" a "reproducir"
+  if (synth.speaking || synth.pending) { synth.cancel(); await wait(150); }
+  if (IOS && !fromTap) await wait(500);   // dejar que el iPhone pase de grabar a reproducir
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = lang === 'es' ? cfg.esVariant : 'hu-HU';
+  const want = cfg[lang === 'es' ? 'voiceEs' : 'voiceHu'];
+  const list = voicesFor(lang);
+  const v = list.find(v => v.name === want) || list.find(v => /google|siri|enhanced|premium/i.test(v.name)) || list[0];
+  if (v) u.voice = v;
+  u.rate = cfg.rate;
+  status(lang === 'hu' ? 'Leyendo en húngaro…' : 'Leyendo en español…');
+  dbg(`hablar ${u.lang} voz=${v ? v.name : '(sistema)'} voces=${synth.getVoices().length}`);
+  let started = false;
   const t0 = Date.now();
   await new Promise(res => {
-    synth.cancel(); synth.resume();
-    const u = new SpeechSynthesisUtterance(text);
-    u.lang = lang === 'es' ? cfg.esVariant : 'hu-HU';
-    const want = cfg[lang === 'es' ? 'voiceEs' : 'voiceHu'];
-    const list = voicesFor(lang);
-    u.voice = list.find(v => v.name === want) || list.find(v => /google/i.test(v.name)) || list[0] || null;
-    u.rate = cfg.rate;
-    const t = setTimeout(res, 30000);
-    u.onend = u.onerror = () => { clearTimeout(t); res(); };
-    status(lang === 'hu' ? 'Leyendo en húngaro…' : 'Leyendo en español…');
+    const limit = setTimeout(() => { dbg('hablar: sin fin, sigo'); res(); }, 3000 + text.length * 120);
+    u.onstart = () => { started = true; dbg('hablar: empieza'); };
+    u.onend = () => { clearTimeout(limit); dbg('hablar: fin'); res(); };
+    u.onerror = e => { clearTimeout(limit); dbg('hablar: error ' + e.error); res(); };
     synth.speak(u);
+    if (synth.paused) synth.resume();
   });
-  if (Date.now() - t0 < 500 + 600 * (IOS ? 1 : 0) && text.length > 8)
-    status('¿No se oye? Quita el modo silencio del iPhone, sube el volumen y pulsa ▶ Repetir');
+  if (!started || Date.now() - t0 < 400)
+    status('¿No se oye? Quita el modo silencio, sube el volumen y pulsa ▶ Repetir');
 }
 
-/* ---------- reconocimiento ---------- */
+/* ---------- reconocimiento de voz ---------- */
 function setMicUI() {
   document.querySelectorAll('.mic').forEach(b => b.classList.toggle('on', b.dataset.lang === listening));
 }
-let shared = null, running = false, pendingStart = null;
-function getRec() {
-  if (!IOS) return new SR();
-  if (!shared) shared = new SR();
-  return shared;
-}
+// Cada escucha usa su propio objeto; al cortar una, se le quitan los avisos
+// para que su "fin" no interfiera con la siguiente.
+function detach(r) { if (r) { r.onstart = r.onaudiostart = r.onspeechstart = r.onresult = r.onerror = r.onend = null; } }
 function stopListening() {
-  if (rec) { rec.onend = () => { running = false; if (pendingStart) { const f = pendingStart; pendingStart = null; f(); } }; try { rec.abort(); } catch {} rec = null; }
+  if (rec) { const old = rec; detach(old); try { old.abort(); } catch {} rec = null; dbg('escucha cortada'); }
   listening = null; setMicUI(); removeLive();
 }
 function removeLive() { document.querySelector('.msg.live')?.remove(); }
@@ -273,59 +291,67 @@ function showLive(text, lang) {
 
 function listen(lang) {
   if (!SR) { status('Reconocimiento de voz no disponible'); return; }
-  if (synth) synth.cancel();
-  const wasRunning = running;
+  if (synth && (synth.speaking || synth.pending)) synth.cancel();
   stopListening();
-  rec = getRec();
-  rec.lang = lang === 'es' ? cfg.esVariant : 'hu-HU';
-  rec.interimResults = true; rec.continuous = IOS; rec.maxAlternatives = 1;
-  let finalText = '';
+  const r = new SR();
+  rec = r;
+  r.lang = lang === 'es' ? cfg.esVariant : 'hu-HU';
+  r.interimResults = true;
+  r.continuous = IOS;            // en iPhone el modo no continuo casi nunca devuelve texto
+  r.maxAlternatives = 1;
   listening = lang; setMicUI();
-  status(lang === 'es' ? 'Escuchando en español…' : 'Hallgatom… (escuchando en húngaro)');
-  let heard = '', silenceT = null, gotAudio = false;
-  let watchdog = null, gotText = false;
-  rec.onstart = () => { running = true; };
-  rec.onaudiostart = () => { gotAudio = true;
-    clearTimeout(watchdog);
-    watchdog = setTimeout(() => { if (!gotText && rec) { try { rec.abort(); } catch {} keyboardHint(); } }, 8000); status(lang === 'es' ? 'Micrófono abierto · habla ahora' : 'Mikrofon nyitva · beszéljen'); };
-  rec.onspeechstart = () => status(lang === 'es' ? 'Te oigo…' : 'Hallom…');
-  rec.onresult = e => {
+  status(lang === 'es' ? 'Abriendo micrófono…' : 'Mikrofon… (abriendo)');
+  let finalText = '', heard = '', silenceT = null, watchdog = null, gotAudio = false, gotText = false, done = false;
+  const finish = () => { if (done) return; done = true; clearTimeout(silenceT); clearTimeout(watchdog); try { r.stop(); } catch {} };
+
+  r.onstart = () => dbg('escucha: start ' + r.lang);
+  r.onaudiostart = () => {
+    gotAudio = true; dbg('escucha: audio');
+    status(lang === 'es' ? 'Micrófono abierto · habla ahora' : 'Mikrofon nyitva · beszéljen');
+    watchdog = setTimeout(() => { if (!gotText && rec === r) { dbg('escucha: 10 s sin texto'); noText = true; finish(); } }, 10000);
+  };
+  r.onspeechstart = () => { dbg('escucha: voz detectada'); status(lang === 'es' ? 'Te oigo…' : 'Hallom…'); };
+  r.onresult = e => {
     let interim = ''; finalText = '';
-    for (const r of e.results) r.isFinal ? finalText += r[0].transcript : interim += r[0].transcript;
+    for (const x of e.results) x.isFinal ? finalText += x[0].transcript : interim += x[0].transcript;
     heard = (finalText + ' ' + interim).trim(); gotText = true;
     showLive(heard, lang);
-    // Safari en iPhone a veces nunca marca el resultado como final: cortamos tras 1,5 s de silencio
+    // tras 1,5 s sin palabras nuevas damos la frase por terminada
     clearTimeout(silenceT);
-    silenceT = setTimeout(() => { try { rec && rec.stop(); } catch {} }, 1500);
+    silenceT = setTimeout(() => { dbg('escucha: silencio, cierro'); finish(); }, 1500);
   };
-  rec.onerror = e => {
-    if (e.error === 'not-allowed') { auto = false; syncAuto(); status('Permiso de micrófono denegado (not-allowed): revisa el permiso del micrófono para esta web'); }
-    else if (e.error === 'service-not-allowed') { auto = false; syncAuto(); status('Reconocimiento de voz bloqueado (service-not-allowed): activa Dictado en Ajustes y usa Safari'); }
-    else if (e.error === 'audio-capture') status('No llega audio del micrófono (audio-capture). Prueba sin auriculares.');
-    else if (e.error === 'network') status('El reconocimiento de voz necesita internet (network)');
-    else if (e.error === 'language-not-supported') status('Idioma no disponible para dictado: añádelo en Ajustes → General → Teclado → Idiomas de dictado');
-    else if (e.error !== 'no-speech' && e.error !== 'aborted') status('Error de micrófono: ' + e.error);
+  let noText = false;
+  r.onerror = e => {
+    dbg('escucha: error ' + e.error);
+    const msg = {
+      'not-allowed': 'Permiso de micrófono denegado (not-allowed): en Safari pulsa aA → Ajustes del sitio web → Micrófono → Permitir',
+      'service-not-allowed': 'Reconocimiento de voz bloqueado (service-not-allowed): activa Dictado en Ajustes y usa Safari',
+      'audio-capture': 'No llega audio del micrófono (audio-capture). Prueba sin auriculares.',
+      'network': 'El reconocimiento de voz necesita internet (network)',
+      'language-not-supported': 'Idioma no disponible: añádelo en Ajustes → General → Teclado → Idiomas de dictado'
+    }[e.error];
+    if (msg) { status(msg); if (/allowed/.test(e.error)) { auto = false; syncAuto(); } r._err = true; }
   };
-  rec.onend = () => {
-    running = false;
+  r.onend = () => {
+    dbg('escucha: fin');
     clearTimeout(silenceT); clearTimeout(watchdog);
-    rec = null; listening = null; setMicUI(); removeLive();
-    const text = (finalText.trim() || heard).trim();   // si no hubo resultado "final", usamos lo último oído
-    if (text) { silentTries = 0; handle(text, lang); }
-    else if (keyboardHinted) { keyboardHinted = false; }
-    else if (auto && silentTries++ < 6) listen(lang);   // en modo automático sigue esperando su turno
-    else { silentTries = 0; if (!/Error|denegado|bloqueado|audio|internet|Idioma/.test($('status').textContent)) status(gotAudio ? 'Micrófono abierto pero no he entendido nada. Habla más cerca o prueba sin auriculares.' : 'El micrófono no llegó a abrirse. Pulsa otra vez.'); }
+    if (rec === r) { rec = null; listening = null; setMicUI(); removeLive(); }
+    const text = (finalText.trim() || heard).trim();   // si no hubo resultado "final", vale lo último oído
+    if (text) { silentTries = 0; handle(text, lang); return; }
+    if (r._err) return;
+    if (noText) { keyboardHint(); return; }
+    if (auto && silentTries++ < 6) { listen(lang); return; }
+    silentTries = 0;
+    status(gotAudio ? 'No he entendido nada. Pulsa y habla otra vez, más cerca.' : 'El micrófono no llegó a abrirse. Pulsa otra vez.');
   };
-  const go = () => { try { rec && rec.start(); } catch { status('No se pudo abrir el micrófono. Pulsa otra vez.'); } };
-  if (IOS && wasRunning) pendingStart = go; else go();   // en iPhone, esperar a que la sesión anterior se cierre
+  try { r.start(); dbg('escucha: pedida ' + r.lang); }
+  catch (err) { dbg('escucha: no arranca ' + err.message); status('No se pudo abrir el micrófono. Pulsa otra vez.'); rec = null; listening = null; setMicUI(); }
 }
 
-let keyboardHinted = false;
 function keyboardHint() {
-  keyboardHinted = true; auto = false; syncAuto();
-  status('Safari no devuelve texto. Usa el dictado del teclado: toca «Dicta o escribe…» y pulsa el 🎤 del teclado.');
+  auto = false; syncAuto();
+  status('Safari no devuelve texto. Prueba otra vez, o toca «Dicta o escribe…» y usa el 🎤 del teclado.');
   setView(false);
-  $('typeText').focus();
 }
 
 /* ---------- flujo principal ---------- */
@@ -334,7 +360,7 @@ async function handle(text, from) {
   busy = true;
   const m = {from, text, out: '…', t: Date.now()};
   history.push(m); render();
-  status('Traduciendo…');
+  status('Traduciendo…'); dbg('traducir ' + from + '→' + to + ': ' + text);
   try { m.out = await translate(text, from, to); }
   catch (err) { m.out = '⚠ No se pudo traducir: ' + (err?.message || err); render(); busy = false; status('Error de traducción'); return; }
   render();
@@ -366,9 +392,9 @@ function render() {
 /* ---------- eventos ---------- */
 document.addEventListener('click', e => {
   const mic = e.target.closest('.mic');
-  if (mic) { const l = mic.dataset.lang; if (listening === l && rec) { try { rec.stop(); } catch {} } else listen(l); return; }
+  if (mic) { const l = mic.dataset.lang; if (listening === l && rec) { dbg('cerrar a mano'); try { rec.stop(); } catch {} } else listen(l); return; }
   const p = e.target.closest('[data-play]');
-  if (p) { const m = history[+p.dataset.play]; speak(m.out, other(m.from)).then(() => status('Listo')); return; }
+  if (p) { const m = history[+p.dataset.play]; speak(m.out, other(m.from), true).then(() => status('Listo')); return; }
   const c = e.target.closest('[data-copy]');
   if (c) { navigator.clipboard?.writeText(history[+c.dataset.copy].out).then(() => { c.textContent = 'Copiado'; }, () => {}); }
 });
@@ -404,7 +430,7 @@ $('vChat').onclick = () => setView(false);
 $('vFace').onclick = () => setView(true);
 
 /* ---------- ajustes ---------- */
-$('openSet').onclick = () => { fillVoices(); $('set').showModal(); };
+$('openSet').onclick = () => { fillVoices(); $('diag').textContent = [navigator.userAgent, 'SR=' + !!SR + ' voces=' + (synth ? synth.getVoices().length : 0) + ' hu=' + voicesFor('hu').length, ...dlog].join('\n'); $('set').showModal(); };
 $('closeSet').onclick = () => $('set').close();
 $('esVariant').value = cfg.esVariant; $('rate').value = cfg.rate; $('rateVal').textContent = (+cfg.rate).toFixed(1);
 $('speakOn').checked = cfg.speakOn; $('autoType').checked = cfg.autoType;
