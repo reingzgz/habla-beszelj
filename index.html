@@ -132,7 +132,7 @@ dialog .close{background:var(--ink);color:var(--bg);border-radius:12px;width:100
     </div>
     <form class="type" id="typeForm">
       <select id="typeLang" aria-label="Idioma del texto"><option value="es">ES</option><option value="hu">HU</option></select>
-      <input id="typeText" placeholder="O escribe aquí…" autocomplete="off">
+      <input id="typeText" placeholder="Dicta o escribe…" autocomplete="off" enterkeyhint="send">
       <button>Traducir</button>
     </form>
   </section>
@@ -149,6 +149,7 @@ dialog .close{background:var(--ink);color:var(--bg);border-radius:12px;width:100
   <label>Voz en español<select id="voiceEs"></select></label>
   <label>Voz en húngaro<select id="voiceHu"></select></label>
   <label>Velocidad de lectura: <span id="rateVal">1.0</span>×<input type="range" id="rate" min="0.6" max="1.4" step="0.1" value="1"></label>
+  <label class="check"><input type="checkbox" id="autoType" checked> Traducir el cuadro de texto solo, 2 s después de dejar de dictar o escribir</label>
   <label class="check"><input type="checkbox" id="speakOn" checked> Leer en voz alta las traducciones</label>
   <label class="check"><input type="checkbox" id="speakEs" checked> Leer también lo traducido al español (lo que oyes tú)</label>
   <p class="help"><b>Auriculares Bluetooth:</b> conéctalos antes de abrir la app. El micrófono y la voz salen por los auriculares. Con <i>Botón de auriculares</i> activado: play/pausa = hablar en el turno siguiente, ⏭ = Magyar, ⏮ = Español (depende del modelo de auricular).</p>
@@ -159,9 +160,10 @@ dialog .close{background:var(--ink);color:var(--bg);border-radius:12px;width:100
 {
 const $ = id => document.getElementById(id);
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const synth = window.speechSynthesis;
 const LS = 'habla-beszelj';
-let cfg = {esVariant:'es-ES', voiceEs:'', voiceHu:'', rate:1, speakOn:true, speakEs:true};
+let cfg = {autoType:true, esVariant:'es-ES', voiceEs:'', voiceHu:'', rate:1, speakOn:true, speakEs:true};
 try { Object.assign(cfg, JSON.parse(localStorage.getItem(LS) || '{}')); } catch {}
 const save = () => { try { localStorage.setItem(LS, JSON.stringify(cfg)); } catch {} };
 
@@ -254,17 +256,20 @@ function listen(lang) {
   stopListening();
   rec = new SR();
   rec.lang = lang === 'es' ? cfg.esVariant : 'hu-HU';
-  rec.interimResults = true; rec.continuous = false; rec.maxAlternatives = 1;
+  rec.interimResults = true; rec.continuous = IOS; rec.maxAlternatives = 1;
   let finalText = '';
   listening = lang; setMicUI();
   status(lang === 'es' ? 'Escuchando en español…' : 'Hallgatom… (escuchando en húngaro)');
   let heard = '', silenceT = null, gotAudio = false;
-  rec.onaudiostart = () => { gotAudio = true; status(lang === 'es' ? 'Micrófono abierto · habla ahora' : 'Mikrofon nyitva · beszéljen'); };
+  let watchdog = null, gotText = false;
+  rec.onaudiostart = () => { gotAudio = true;
+    clearTimeout(watchdog);
+    watchdog = setTimeout(() => { if (!gotText && rec) { try { rec.abort(); } catch {} keyboardHint(); } }, 8000); status(lang === 'es' ? 'Micrófono abierto · habla ahora' : 'Mikrofon nyitva · beszéljen'); };
   rec.onspeechstart = () => status(lang === 'es' ? 'Te oigo…' : 'Hallom…');
   rec.onresult = e => {
     let interim = ''; finalText = '';
     for (const r of e.results) r.isFinal ? finalText += r[0].transcript : interim += r[0].transcript;
-    heard = (finalText + ' ' + interim).trim();
+    heard = (finalText + ' ' + interim).trim(); gotText = true;
     showLive(heard, lang);
     // Safari en iPhone a veces nunca marca el resultado como final: cortamos tras 1,5 s de silencio
     clearTimeout(silenceT);
@@ -279,14 +284,23 @@ function listen(lang) {
     else if (e.error !== 'no-speech' && e.error !== 'aborted') status('Error de micrófono: ' + e.error);
   };
   rec.onend = () => {
-    clearTimeout(silenceT);
+    clearTimeout(silenceT); clearTimeout(watchdog);
     rec = null; listening = null; setMicUI(); removeLive();
     const text = (finalText.trim() || heard).trim();   // si no hubo resultado "final", usamos lo último oído
     if (text) { silentTries = 0; handle(text, lang); }
+    else if (keyboardHinted) { keyboardHinted = false; }
     else if (auto && silentTries++ < 6) listen(lang);   // en modo automático sigue esperando su turno
     else { silentTries = 0; if (!/Error|denegado|bloqueado|audio|internet|Idioma/.test($('status').textContent)) status(gotAudio ? 'Micrófono abierto pero no he entendido nada. Habla más cerca o prueba sin auriculares.' : 'El micrófono no llegó a abrirse. Pulsa otra vez.'); }
   };
   try { rec.start(); } catch { status('No se pudo abrir el micrófono'); }
+}
+
+let keyboardHinted = false;
+function keyboardHint() {
+  keyboardHinted = true; auto = false; syncAuto();
+  status('Safari no devuelve texto. Usa el dictado del teclado: toca «Dicta o escribe…» y pulsa el 🎤 del teclado.');
+  setView(false);
+  $('typeText').focus();
 }
 
 /* ---------- flujo principal ---------- */
@@ -301,7 +315,7 @@ async function handle(text, from) {
   render();
   await speak(m.out, to);
   busy = false;
-  nextLang = to;
+  nextLang = to; $('typeLang').value = to;
   if (auto) listen(to); else status('Listo · siguiente turno: ' + (to === 'es' ? 'Español' : 'Magyar'));
 }
 
@@ -342,7 +356,14 @@ $('auto').onclick = () => {
 };
 $('clear').onclick = () => { history = []; stopListening(); $('log').innerHTML = ''; status('Listo'); $('sayEs').textContent = 'Pulsa el botón y habla.'; $('sayHu').textContent = 'Nyomja meg a gombot, és beszéljen.'; };
 
+let typeT = null;
+$('typeText').addEventListener('input', () => {
+  clearTimeout(typeT);
+  if (!cfg.autoType) return;
+  typeT = setTimeout(() => $('typeText').value.trim() && $('typeForm').requestSubmit(), 2000);
+});
 $('typeForm').onsubmit = e => {
+  clearTimeout(typeT);
   e.preventDefault();
   const t = $('typeText').value.trim();
   if (!t) return;
@@ -361,7 +382,8 @@ $('vFace').onclick = () => setView(true);
 $('openSet').onclick = () => { fillVoices(); $('set').showModal(); };
 $('closeSet').onclick = () => $('set').close();
 $('esVariant').value = cfg.esVariant; $('rate').value = cfg.rate; $('rateVal').textContent = (+cfg.rate).toFixed(1);
-$('speakOn').checked = cfg.speakOn; $('speakEs').checked = cfg.speakEs;
+$('speakOn').checked = cfg.speakOn; $('autoType').checked = cfg.autoType;
+$('autoType').onchange = () => { cfg.autoType = $('autoType').checked; save(); }; $('speakEs').checked = cfg.speakEs;
 for (const id of ['esVariant','voiceEs','voiceHu']) $(id).onchange = () => { cfg[id] = $(id).value; save(); };
 $('rate').oninput = () => { cfg.rate = +$('rate').value; $('rateVal').textContent = cfg.rate.toFixed(1); save(); };
 $('speakOn').onchange = () => { cfg.speakOn = $('speakOn').checked; save(); };
