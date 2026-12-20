@@ -214,10 +214,23 @@ function fillVoices() {
 }
 if (synth) { fillVoices(); synth.onvoiceschanged = fillVoices; }
 
-function speak(text, lang) {
-  return new Promise(res => {
-    if (!synth || !cfg.speakOn || (lang === 'es' && !cfg.speakEs)) return res();
-    synth.cancel();
+// iPhone solo deja hablar a una web si la primera locución nace de un toque del usuario
+let ttsUnlocked = false;
+function unlockTTS() {
+  if (ttsUnlocked || !synth) return;
+  ttsUnlocked = true;
+  const u = new SpeechSynthesisUtterance(' '); u.volume = 0; synth.speak(u);
+}
+addEventListener('pointerdown', unlockTTS, true);
+addEventListener('keydown', unlockTTS, true);
+const wait = ms => new Promise(r => setTimeout(r, ms));
+
+async function speak(text, lang) {
+  if (!synth || !cfg.speakOn || (lang === 'es' && !cfg.speakEs)) return;
+  if (IOS) await wait(400);            // deja que el iPhone pase de "grabar" a "reproducir"
+  const t0 = Date.now();
+  await new Promise(res => {
+    synth.cancel(); synth.resume();
     const u = new SpeechSynthesisUtterance(text);
     u.lang = lang === 'es' ? cfg.esVariant : 'hu-HU';
     const want = cfg[lang === 'es' ? 'voiceEs' : 'voiceHu'];
@@ -229,14 +242,22 @@ function speak(text, lang) {
     status(lang === 'hu' ? 'Leyendo en húngaro…' : 'Leyendo en español…');
     synth.speak(u);
   });
+  if (Date.now() - t0 < 500 + 600 * (IOS ? 1 : 0) && text.length > 8)
+    status('¿No se oye? Quita el modo silencio del iPhone, sube el volumen y pulsa ▶ Repetir');
 }
 
 /* ---------- reconocimiento ---------- */
 function setMicUI() {
   document.querySelectorAll('.mic').forEach(b => b.classList.toggle('on', b.dataset.lang === listening));
 }
+let shared = null, running = false, pendingStart = null;
+function getRec() {
+  if (!IOS) return new SR();
+  if (!shared) shared = new SR();
+  return shared;
+}
 function stopListening() {
-  if (rec) { rec.onend = null; try { rec.abort(); } catch {} rec = null; }
+  if (rec) { rec.onend = () => { running = false; if (pendingStart) { const f = pendingStart; pendingStart = null; f(); } }; try { rec.abort(); } catch {} rec = null; }
   listening = null; setMicUI(); removeLive();
 }
 function removeLive() { document.querySelector('.msg.live')?.remove(); }
@@ -253,8 +274,9 @@ function showLive(text, lang) {
 function listen(lang) {
   if (!SR) { status('Reconocimiento de voz no disponible'); return; }
   if (synth) synth.cancel();
+  const wasRunning = running;
   stopListening();
-  rec = new SR();
+  rec = getRec();
   rec.lang = lang === 'es' ? cfg.esVariant : 'hu-HU';
   rec.interimResults = true; rec.continuous = IOS; rec.maxAlternatives = 1;
   let finalText = '';
@@ -262,6 +284,7 @@ function listen(lang) {
   status(lang === 'es' ? 'Escuchando en español…' : 'Hallgatom… (escuchando en húngaro)');
   let heard = '', silenceT = null, gotAudio = false;
   let watchdog = null, gotText = false;
+  rec.onstart = () => { running = true; };
   rec.onaudiostart = () => { gotAudio = true;
     clearTimeout(watchdog);
     watchdog = setTimeout(() => { if (!gotText && rec) { try { rec.abort(); } catch {} keyboardHint(); } }, 8000); status(lang === 'es' ? 'Micrófono abierto · habla ahora' : 'Mikrofon nyitva · beszéljen'); };
@@ -284,6 +307,7 @@ function listen(lang) {
     else if (e.error !== 'no-speech' && e.error !== 'aborted') status('Error de micrófono: ' + e.error);
   };
   rec.onend = () => {
+    running = false;
     clearTimeout(silenceT); clearTimeout(watchdog);
     rec = null; listening = null; setMicUI(); removeLive();
     const text = (finalText.trim() || heard).trim();   // si no hubo resultado "final", usamos lo último oído
@@ -292,7 +316,8 @@ function listen(lang) {
     else if (auto && silentTries++ < 6) listen(lang);   // en modo automático sigue esperando su turno
     else { silentTries = 0; if (!/Error|denegado|bloqueado|audio|internet|Idioma/.test($('status').textContent)) status(gotAudio ? 'Micrófono abierto pero no he entendido nada. Habla más cerca o prueba sin auriculares.' : 'El micrófono no llegó a abrirse. Pulsa otra vez.'); }
   };
-  try { rec.start(); } catch { status('No se pudo abrir el micrófono'); }
+  const go = () => { try { rec && rec.start(); } catch { status('No se pudo abrir el micrófono. Pulsa otra vez.'); } };
+  if (IOS && wasRunning) pendingStart = go; else go();   // en iPhone, esperar a que la sesión anterior se cierre
 }
 
 let keyboardHinted = false;
