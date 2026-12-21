@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Habla · Beszélj</title>
 <meta name="description" content="Traductor de conversación español ⇄ húngaro por voz, pensado para usar con auriculares Bluetooth.">
+<meta name="referrer" content="no-referrer">
 <meta name="theme-color" content="#14231c">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
@@ -160,6 +161,9 @@ dialog .close{background:var(--ink);color:var(--bg);border-radius:12px;width:100
   </label>
   <label>Voz en español<select id="voiceEs"></select></label>
   <label>Voz en húngaro<select id="voiceHu"></select></label>
+  <label>Pausa para dar la frase por terminada: <span id="pauseVal">2.0</span> s
+    <input type="range" id="pause" min="1" max="3.5" step="0.5" value="2">
+  </label>
   <label>Velocidad de lectura: <span id="rateVal">1.0</span>×<input type="range" id="rate" min="0.6" max="1.4" step="0.1" value="1"></label>
   <label class="check"><input type="checkbox" id="autoType" checked> Traducir el cuadro de texto solo, 2 s después de dejar de dictar o escribir</label>
   <label class="check"><input type="checkbox" id="speakOn" checked> Leer en voz alta las traducciones</label>
@@ -178,7 +182,7 @@ const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const synth = window.speechSynthesis;
 const LS = 'habla-beszelj';
-let cfg = {sttMode: IOS ? 'groq' : 'browser', sttKey:'', autoType:true, esVariant:'es-ES', voiceEs:'', voiceHu:'', rate:1, speakOn:true, speakEs:true};
+let cfg = {sttMode: IOS ? 'groq' : 'browser', sttKey:'', autoType:true, esVariant:'es-ES', voiceEs:'', voiceHu:'__google', rate:1, pause:2, speakOn:true, speakEs:true};
 try { Object.assign(cfg, JSON.parse(localStorage.getItem(LS) || '{}')); } catch {}
 const save = () => { try { localStorage.setItem(LS, JSON.stringify(cfg)); } catch {} };
 
@@ -220,8 +224,9 @@ function voicesFor(prefix) { return synth ? synth.getVoices().filter(v => v.lang
 function fillVoices() {
   for (const [id, pre] of [['voiceEs','es'],['voiceHu','hu']]) {
     const list = voicesFor(pre);
-    $(id).innerHTML = '<option value="">Automática</option>' + list.map(v => `<option value="${esc(v.name)}">${esc(v.name)} (${esc(v.lang)})</option>`).join('');
-    $(id).value = cfg[id] && list.some(v => v.name === cfg[id]) ? cfg[id] : '';
+    $(id).innerHTML = '<option value="__google">Google (online, más natural)</option><option value="">Del móvil, automática</option>'
+      + list.map(v => `<option value="${esc(v.name)}">Del móvil: ${esc(v.name)} (${esc(v.lang)})</option>`).join('');
+    $(id).value = cfg[id] === '__google' || list.some(v => v.name === cfg[id]) ? cfg[id] : '';
   }
   if (synth && synth.getVoices().length && !voicesFor('hu').length && !warns.some(w => w.includes('magyar'))) {
     warns.push('No hay voz húngara (magyar) instalada: la traducción al húngaro se verá pero quizá no se oiga. En Android: Ajustes → Texto a voz → Google → instalar datos de voz «Magyar».');
@@ -253,8 +258,54 @@ addEventListener('touchend', unlockTTS, true);
 addEventListener('keydown', unlockTTS, true);
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
+const player = new Audio();
+player.preload = 'auto';
+let playerUnlocked = false;
+function unlockPlayer() {
+  if (playerUnlocked) return;
+  playerUnlocked = true;
+  player.src = silentWav(); player.play().then(() => player.pause()).catch(() => { playerUnlocked = false; });
+}
+addEventListener('pointerdown', unlockPlayer, true);
+addEventListener('touchend', unlockPlayer, true);
+
+// trozos de ≤180 caracteres, cortando en frases o espacios
+function chunks(text, max = 180) {
+  const out = []; let rest = text.trim();
+  while (rest.length > max) {
+    let cut = Math.max(rest.lastIndexOf('. ', max), rest.lastIndexOf('? ', max), rest.lastIndexOf('! ', max), rest.lastIndexOf(', ', max));
+    if (cut < 40) cut = rest.lastIndexOf(' ', max);
+    if (cut < 1) cut = max;
+    out.push(rest.slice(0, cut + 1).trim()); rest = rest.slice(cut + 1).trim();
+  }
+  if (rest) out.push(rest);
+  return out;
+}
+async function speakGoogle(text, lang) {
+  dbg('hablar google ' + lang);
+  for (const part of chunks(text)) {
+    player.src = `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${lang}&q=${encodeURIComponent(part)}`;
+    player.playbackRate = cfg.rate;
+    await new Promise((res, rej) => {
+      const limit = setTimeout(res, 4000 + part.length * 150);
+      player.onended = () => { clearTimeout(limit); res(); };
+      player.onerror = () => { clearTimeout(limit); rej(new Error('audio')); };
+      player.play().catch(e => { clearTimeout(limit); rej(e); });
+    });
+  }
+  dbg('hablar google: fin');
+}
+
 async function speak(text, lang, fromTap = false) {
-  if (!synth || !cfg.speakOn || (lang === 'es' && !cfg.speakEs)) return;
+  if (!cfg.speakOn || (lang === 'es' && !cfg.speakEs)) return;
+  if (cfg[lang === 'es' ? 'voiceEs' : 'voiceHu'] === '__google') {
+    if (synth && (synth.speaking || synth.pending)) synth.cancel();
+    if (IOS && !fromTap) await wait(500);
+    status(lang === 'hu' ? 'Leyendo en húngaro…' : 'Leyendo en español…');
+    try { await speakGoogle(text, lang); return; }
+    catch (e) { dbg('google voz falló: ' + (e.message || e.name) + ' → voz del móvil'); }
+  }
+  if (!synth) return;
   if (synth.speaking || synth.pending) { synth.cancel(); await wait(150); }
   if (IOS && !fromTap) await wait(500);   // dejar que el iPhone pase de grabar a reproducir
   const u = new SpeechSynthesisUtterance(text);
@@ -307,7 +358,7 @@ function showLive(text, lang) {
    Graba con el micrófono, corta solo tras 1,5 s de silencio y envía el audio. */
 const STT = {
   groq:   {url: 'https://api.groq.com/openai/v1/audio/transcriptions', model: 'whisper-large-v3'},
-  openai: {url: 'https://api.openai.com/v1/audio/transcriptions',      model: 'whisper-1'}
+  openai: {url: 'https://api.openai.com/v1/audio/transcriptions',      model: 'gpt-4o-transcribe'}
 };
 let cloud = null;   // grabación en curso
 const useCloud = () => cfg.sttMode !== 'browser' || !SR;
@@ -346,7 +397,7 @@ async function listenCloud(lang) {
     if (Date.now() - t0 < 400) floor = Math.max(floor, rms * 1.5);        // ruido de fondo al empezar
     if (rms > Math.max(0.02, floor * 2)) { if (!spoke) { spoke = true; dbg('grabar: voz'); status(lang === 'es' ? 'Te oigo…' : 'Hallom…'); } lastVoice = Date.now(); }
     const now = Date.now();
-    if ((spoke && now - lastVoice > 1500) || now - t0 > 30000 || (!spoke && now - t0 > 12000)) { stopCloud(me); return; }
+    if ((spoke && now - lastVoice > cfg.pause * 1000) || now - t0 > 30000 || (!spoke && now - t0 > 12000)) { stopCloud(me); return; }
     requestAnimationFrame(tick);
   };
 
@@ -385,6 +436,10 @@ async function transcribe(blob, lang) {
   fd.append('file', blob, 'voz.' + ext);
   fd.append('model', svc.model);
   fd.append('language', lang);
+  // una frase de ejemplo orienta a Whisper hacia el idioma y la ortografía correctos
+  fd.append('prompt', lang === 'hu'
+    ? 'Szia! Hogy vagy? Köszönöm szépen, jól vagyok. Ez egy hétköznapi beszélgetés magyarul.'
+    : 'Hola, ¿qué tal? Muy bien, gracias. Esto es una conversación normal en español.');
   fd.append('response_format', 'json');
   fd.append('temperature', '0');
   const r = await fetch(svc.url, {method: 'POST', headers: {Authorization: 'Bearer ' + cfg.sttKey.trim()}, body: fd});
@@ -429,7 +484,7 @@ function listen(lang) {
     showLive(heard, lang);
     // tras 1,5 s sin palabras nuevas damos la frase por terminada
     clearTimeout(silenceT);
-    silenceT = setTimeout(() => { dbg('escucha: silencio, cierro'); finish(); }, 1500);
+    silenceT = setTimeout(() => { dbg('escucha: silencio, cierro'); finish(); }, cfg.pause * 1000);
   };
   let noText = false;
   r.onerror = e => {
@@ -548,6 +603,8 @@ $('esVariant').value = cfg.esVariant; $('rate').value = cfg.rate; $('rateVal').t
 $('speakOn').checked = cfg.speakOn; $('autoType').checked = cfg.autoType;
 $('autoType').onchange = () => { cfg.autoType = $('autoType').checked; save(); }; $('speakEs').checked = cfg.speakEs;
 for (const id of ['esVariant','voiceEs','voiceHu']) $(id).onchange = () => { cfg[id] = $(id).value; save(); };
+$('pause').value = cfg.pause; $('pauseVal').textContent = (+cfg.pause).toFixed(1);
+$('pause').oninput = () => { cfg.pause = +$('pause').value; $('pauseVal').textContent = cfg.pause.toFixed(1); save(); };
 $('rate').oninput = () => { cfg.rate = +$('rate').value; $('rateVal').textContent = cfg.rate.toFixed(1); save(); };
 const keyHelp = () => {
   $('keyBox').style.display = cfg.sttMode === 'browser' ? 'none' : '';
