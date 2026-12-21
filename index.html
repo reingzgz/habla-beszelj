@@ -82,6 +82,7 @@ dialog label{display:grid;gap:4px;margin-bottom:14px;font-size:14px;color:var(--
 dialog select,dialog input[type=range]{width:100%;min-height:44px;font-size:16px;border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:0 8px}
 dialog .check{display:flex;align-items:center;gap:10px;color:var(--ink);font-size:15px}
 dialog .check input{width:22px;height:22px}
+dialog a{color:inherit;font-weight:600}
 dialog .help{font-size:13px;color:var(--mute);border-top:1px solid var(--line);padding-top:12px}
 dialog .close{background:var(--ink);color:var(--bg);border-radius:12px;width:100%;font-weight:600;margin-top:8px}
 .warn{background:#ffc40033;border:1px solid var(--es2);border-radius:12px;padding:10px 12px;font-size:14px;margin:10px 14px 0}
@@ -146,6 +147,17 @@ dialog .close{background:var(--ink);color:var(--bg);border-radius:12px;width:100
       <option value="es-CO">Colombia</option><option value="es-US">EE. UU.</option>
     </select>
   </label>
+  <label>Reconocimiento de voz
+    <select id="sttMode">
+      <option value="groq">Groq · Whisper (gratis, recomendado en iPhone)</option>
+      <option value="openai">OpenAI · Whisper (de pago, céntimos)</option>
+      <option value="browser">El del navegador (Chrome Android)</option>
+    </select>
+  </label>
+  <label id="keyBox">Clave del servicio (se guarda solo en este móvil)
+    <input type="password" id="sttKey" placeholder="gsk_…" autocomplete="off" style="width:100%;min-height:44px;font-size:16px;border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:0 10px">
+    <span id="keyHelp"></span>
+  </label>
   <label>Voz en español<select id="voiceEs"></select></label>
   <label>Voz en húngaro<select id="voiceHu"></select></label>
   <label>Velocidad de lectura: <span id="rateVal">1.0</span>×<input type="range" id="rate" min="0.6" max="1.4" step="0.1" value="1"></label>
@@ -166,7 +178,7 @@ const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const synth = window.speechSynthesis;
 const LS = 'habla-beszelj';
-let cfg = {autoType:true, esVariant:'es-ES', voiceEs:'', voiceHu:'', rate:1, speakOn:true, speakEs:true};
+let cfg = {sttMode: IOS ? 'groq' : 'browser', sttKey:'', autoType:true, esVariant:'es-ES', voiceEs:'', voiceHu:'', rate:1, speakOn:true, speakEs:true};
 try { Object.assign(cfg, JSON.parse(localStorage.getItem(LS) || '{}')); } catch {}
 const save = () => { try { localStorage.setItem(LS, JSON.stringify(cfg)); } catch {} };
 
@@ -181,6 +193,7 @@ if (!SR) warns.push('Este navegador no tiene reconocimiento de voz. Usa <b>Chrom
 if (!window.isSecureContext) warns.push('El micrófono solo funciona en <b>https://</b> o en localhost.');
 const showWarns = () => $('warn').innerHTML = warns.map(w => `<div class="warn">${w}</div>`).join('');
 showWarns();
+if (cfg.sttMode !== 'browser' && !cfg.sttKey) { warns.push('Para hablar por voz, pon una clave gratuita de Groq en ⚙️ Ajustes (te lo explica allí). Mientras, puedes escribir.'); showWarns(); }
 
 /* ---------- traducción ---------- */
 async function translate(text, from, to) {
@@ -275,6 +288,7 @@ function setMicUI() {
 // para que su "fin" no interfiera con la siguiente.
 function detach(r) { if (r) { r.onstart = r.onaudiostart = r.onspeechstart = r.onresult = r.onerror = r.onend = null; } }
 function stopListening() {
+  if (cloud) stopCloud(cloud, true);
   if (rec) { const old = rec; detach(old); try { old.abort(); } catch {} rec = null; dbg('escucha cortada'); }
   listening = null; setMicUI(); removeLive();
 }
@@ -289,7 +303,104 @@ function showLive(text, lang) {
   $('log').scrollTop = $('log').scrollHeight;
 }
 
+/* ---------- reconocimiento en la nube (Whisper vía Groq u OpenAI) ----------
+   Graba con el micrófono, corta solo tras 1,5 s de silencio y envía el audio. */
+const STT = {
+  groq:   {url: 'https://api.groq.com/openai/v1/audio/transcriptions', model: 'whisper-large-v3'},
+  openai: {url: 'https://api.openai.com/v1/audio/transcriptions',      model: 'whisper-1'}
+};
+let cloud = null;   // grabación en curso
+const useCloud = () => cfg.sttMode !== 'browser' || !SR;
+
+async function listenCloud(lang) {
+  if (!cfg.sttKey) { status('Falta la clave del servicio de voz: ⚙️ Ajustes → Clave'); $('set').showModal(); return; }
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) { status('Este navegador no puede grabar audio'); return; }
+  if (synth && (synth.speaking || synth.pending)) synth.cancel();
+  stopListening();
+  const me = {lang, stopped: false};
+  cloud = me;
+  listening = lang; setMicUI();
+  status(lang === 'es' ? 'Abriendo micrófono…' : 'Mikrofon…');
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true}}); }
+  catch (e) { dbg('grabar: sin permiso ' + e.name); cloud = null; listening = null; setMicUI(); status('Permiso de micrófono denegado: en Safari pulsa aA → Ajustes del sitio web → Micrófono → Permitir'); return; }
+  if (cloud !== me) { stream.getTracks().forEach(t => t.stop()); return; }
+  const type = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/aac'].find(t => MediaRecorder.isTypeSupported?.(t)) || '';
+  const mr = new MediaRecorder(stream, type ? {mimeType: type} : undefined);
+  const chunks = [];
+  mr.ondataavailable = e => e.data.size && chunks.push(e.data);
+  me.mr = mr; me.stream = stream;
+
+  // detector de voz / silencio
+  const ac = new (window.AudioContext || window.webkitAudioContext)();
+  const an = ac.createAnalyser(); an.fftSize = 1024;
+  ac.createMediaStreamSource(stream).connect(an);
+  const buf = new Float32Array(an.fftSize);
+  let spoke = false, lastVoice = Date.now(), t0 = Date.now(), floor = 0.01;
+  me.ac = ac;
+  const tick = () => {
+    if (me.stopped) return;
+    an.getFloatTimeDomainData(buf);
+    let sum = 0; for (const v of buf) sum += v * v;
+    const rms = Math.sqrt(sum / buf.length);
+    if (Date.now() - t0 < 400) floor = Math.max(floor, rms * 1.5);        // ruido de fondo al empezar
+    if (rms > Math.max(0.02, floor * 2)) { if (!spoke) { spoke = true; dbg('grabar: voz'); status(lang === 'es' ? 'Te oigo…' : 'Hallom…'); } lastVoice = Date.now(); }
+    const now = Date.now();
+    if ((spoke && now - lastVoice > 1500) || now - t0 > 30000 || (!spoke && now - t0 > 12000)) { stopCloud(me); return; }
+    requestAnimationFrame(tick);
+  };
+
+  mr.onstop = async () => {
+    stream.getTracks().forEach(t => t.stop());   // soltar el micrófono para que la voz salga por el altavoz
+    try { ac.close(); } catch {}
+    if (cloud === me) { cloud = null; listening = null; setMicUI(); }
+    if (me.cancel) return;
+    if (!spoke) { status(lang === 'es' ? 'No he oído nada. Pulsa y habla otra vez.' : 'Nem hallottam semmit.'); if (auto && silentTries++ < 4) listenCloud(lang); return; }
+    silentTries = 0;
+    const blob = new Blob(chunks, {type: mr.mimeType || type || 'audio/mp4'});
+    dbg(`grabar: ${(blob.size / 1024).toFixed(0)} KB ${blob.type}`);
+    status('Pasando la voz a texto…');
+    try {
+      const text = await transcribe(blob, lang);
+      dbg('texto: ' + text);
+      if (text) handle(text, lang);
+      else status('No he entendido nada. Pulsa y habla otra vez.');
+    } catch (e) { dbg('transcribir: ' + e.message); status('Error del servicio de voz: ' + e.message); }
+  };
+  mr.start(250);
+  dbg('grabar: empieza ' + (mr.mimeType || type));
+  status(lang === 'es' ? 'Habla ahora · se para solo al callar' : 'Beszéljen most');
+  requestAnimationFrame(tick);
+}
+function stopCloud(me = cloud, cancel = false) {
+  if (!me || me.stopped) return;
+  me.stopped = true; me.cancel = cancel;
+  try { me.mr && me.mr.state !== 'inactive' ? me.mr.stop() : me.stream?.getTracks().forEach(t => t.stop()); } catch {}
+  if (cancel && cloud === me) { cloud = null; listening = null; setMicUI(); }
+}
+async function transcribe(blob, lang) {
+  const svc = STT[cfg.sttMode] || STT.groq;
+  const ext = /webm/.test(blob.type) ? 'webm' : /aac/.test(blob.type) ? 'aac' : 'm4a';
+  const fd = new FormData();
+  fd.append('file', blob, 'voz.' + ext);
+  fd.append('model', svc.model);
+  fd.append('language', lang);
+  fd.append('response_format', 'json');
+  fd.append('temperature', '0');
+  const r = await fetch(svc.url, {method: 'POST', headers: {Authorization: 'Bearer ' + cfg.sttKey.trim()}, body: fd});
+  if (!r.ok) {
+    let msg = 'HTTP ' + r.status;
+    try { msg += ' ' + ((await r.json()).error?.message || ''); } catch {}
+    if (r.status === 401) msg = 'la clave no es válida (revísala en Ajustes)';
+    if (r.status === 429) msg = 'demasiadas peticiones, espera un minuto';
+    throw new Error(msg);
+  }
+  const d = await r.json();
+  return (d.text || '').trim();
+}
+
 function listen(lang) {
+  if (useCloud()) { listenCloud(lang); return; }
   if (!SR) { status('Reconocimiento de voz no disponible'); return; }
   if (synth && (synth.speaking || synth.pending)) synth.cancel();
   stopListening();
@@ -393,7 +504,7 @@ function render() {
 /* ---------- eventos ---------- */
 document.addEventListener('click', e => {
   const mic = e.target.closest('.mic');
-  if (mic) { const l = mic.dataset.lang; if (listening === l && rec) { dbg('cerrar a mano'); try { rec.stop(); } catch {} } else listen(l); return; }
+  if (mic) { const l = mic.dataset.lang; if (listening === l && cloud) { dbg('cerrar a mano'); stopCloud(cloud); } else if (listening === l && rec) { dbg('cerrar a mano'); try { rec.stop(); } catch {} } else listen(l); return; }
   const p = e.target.closest('[data-play]');
   if (p) { const m = history[+p.dataset.play]; speak(m.out, other(m.from), true).then(() => status('Listo')); return; }
   const c = e.target.closest('[data-copy]');
@@ -438,6 +549,16 @@ $('speakOn').checked = cfg.speakOn; $('autoType').checked = cfg.autoType;
 $('autoType').onchange = () => { cfg.autoType = $('autoType').checked; save(); }; $('speakEs').checked = cfg.speakEs;
 for (const id of ['esVariant','voiceEs','voiceHu']) $(id).onchange = () => { cfg[id] = $(id).value; save(); };
 $('rate').oninput = () => { cfg.rate = +$('rate').value; $('rateVal').textContent = cfg.rate.toFixed(1); save(); };
+const keyHelp = () => {
+  $('keyBox').style.display = cfg.sttMode === 'browser' ? 'none' : '';
+  $('sttKey').placeholder = cfg.sttMode === 'openai' ? 'sk-…' : 'gsk_…';
+  $('keyHelp').innerHTML = cfg.sttMode === 'openai'
+    ? 'Consíguela en <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener">platform.openai.com/api-keys</a> (necesita saldo).'
+    : 'Gratis: entra en <a href="https://console.groq.com/keys" target="_blank" rel="noopener">console.groq.com/keys</a>, inicia sesión y pulsa «Create API Key».';
+};
+$('sttMode').value = cfg.sttMode; $('sttKey').value = cfg.sttKey; keyHelp();
+$('sttMode').onchange = () => { cfg.sttMode = $('sttMode').value; save(); keyHelp(); };
+$('sttKey').onchange = $('sttKey').oninput = () => { cfg.sttKey = $('sttKey').value.trim(); save(); if (cfg.sttKey) { warns.splice(0, warns.length, ...warns.filter(w => !w.includes('Groq'))); showWarns(); } };
 $('speakOn').onchange = () => { cfg.speakOn = $('speakOn').checked; save(); };
 $('speakEs').onchange = () => { cfg.speakEs = $('speakEs').checked; save(); };
 
