@@ -131,6 +131,7 @@ dialog .close{background:var(--ink);color:var(--bg);border-radius:12px;width:100
       <button class="mic hu" data-lang="hu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/></svg>Magyar<small>Ő beszél → español</small></button>
     </div>
     <div class="opts">
+      <button class="chip" id="free" aria-pressed="false">Manos libres · detecta el idioma</button>
       <button class="chip" id="auto" aria-pressed="false">Conversación automática</button>
       <button class="chip" id="bt" aria-pressed="false">Botón de auriculares</button>
       <button class="chip" id="clear">Borrar</button>
@@ -213,6 +214,7 @@ let cfg = {sttMode: IOS ? 'groq' : 'browser', sttKey:'', autoType:true, esVarian
 try { Object.assign(cfg, JSON.parse(localStorage.getItem(LS) || '{}')); } catch {}
 const save = () => { try { localStorage.setItem(LS, JSON.stringify(cfg)); } catch {} };
 
+let free = false;
 let rec = null, listening = null, auto = false, nextLang = 'es', busy = false, history = [], silentTries = 0;
 const other = l => l === 'es' ? 'hu' : 'es';
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -434,7 +436,7 @@ async function speak(text, lang, fromTap = false) {
 function setMicUI() {
   $('done').classList.toggle('show', !!listening);
   $('done').textContent = listening === 'hu' ? '✓ Kész · fordítás' : '✓ Listo, traducir';
-  document.querySelectorAll('.mic').forEach(b => b.classList.toggle('on', b.dataset.lang === listening));
+  document.querySelectorAll('.mic').forEach(b => b.classList.toggle('on', b.dataset.lang === listening || listening === 'auto'));
 }
 // Cada escucha usa su propio objeto; al cortar una, se le quitan los avisos
 // para que su "fin" no interfiera con la siguiente.
@@ -472,7 +474,7 @@ async function listenCloud(lang) {
   const me = {lang, stopped: false};
   cloud = me;
   listening = lang; setMicUI();
-  status(lang === 'es' ? 'Abriendo micrófono…' : 'Mikrofon…');
+  status(lang === 'hu' ? 'Mikrofon…' : 'Abriendo micrófono…');
   let stream;
   audioMode('play-and-record');
   try { stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true}}); }
@@ -497,9 +499,10 @@ async function listenCloud(lang) {
     let sum = 0; for (const v of buf) sum += v * v;
     const rms = Math.sqrt(sum / buf.length);
     if (Date.now() - t0 < 400) floor = Math.max(floor, rms * 1.5);        // ruido de fondo al empezar
-    if (rms > Math.max(0.02, floor * 2)) { if (!spoke) { spoke = true; dbg('grabar: voz'); status(lang === 'es' ? 'Te oigo…' : 'Hallom…'); } lastVoice = Date.now(); }
+    if (rms > Math.max(0.02, floor * 2)) { if (!spoke) { spoke = true; dbg('grabar: voz'); status(lang === 'hu' ? 'Hallom…' : 'Te oigo…'); } lastVoice = Date.now(); }
     const now = Date.now();
-    if ((cfg.autoStop && spoke && now - lastVoice > cfg.pause * 1000) || now - t0 > (cfg.autoStop ? 30000 : 90000) || (cfg.autoStop && !spoke && now - t0 > 12000)) { stopCloud(me); return; }
+    const autoStop = cfg.autoStop || lang === 'auto';
+    if ((autoStop && spoke && now - lastVoice > cfg.pause * 1000) || now - t0 > (autoStop ? 30000 : 90000) || (autoStop && !spoke && now - t0 > 12000)) { stopCloud(me); return; }
     requestAnimationFrame(tick);
   };
 
@@ -509,21 +512,26 @@ async function listenCloud(lang) {
     try { ac.close(); } catch {}
     if (cloud === me) { cloud = null; listening = null; setMicUI(); }
     if (me.cancel) return;
+    if (!spoke && !(me.manual && Date.now() - t0 > 700) && lang === 'auto') { if (free) listenCloud('auto'); return; }
     if (!spoke && !(me.manual && Date.now() - t0 > 700)) { status(lang === 'es' ? 'No he oído nada. Pulsa y habla otra vez.' : 'Nem hallottam semmit.'); if (auto && silentTries++ < 4) listenCloud(lang); return; }
     silentTries = 0;
     const blob = new Blob(chunks, {type: mr.mimeType || type || 'audio/mp4'});
     dbg(`grabar: ${(blob.size / 1024).toFixed(0)} KB ${blob.type}`);
     status('Pasando la voz a texto…');
     try {
-      const text = await transcribe(blob, lang);
-      dbg('texto: ' + text);
-      if (text) handle(text, lang);
+      const res = await transcribe(blob, lang);
+      dbg('texto (' + res.lang + '): ' + res.text);
+      if (res.text) handle(res.text, res.lang);
+      else if (free) listenCloud('auto');
       else status('No he entendido nada. Pulsa y habla otra vez.');
-    } catch (e) { dbg('transcribir: ' + e.message); status('Error del servicio de voz: ' + e.message); }
+    } catch (e) {
+      dbg('transcribir: ' + e.message); status('Error del servicio de voz: ' + e.message);
+      if (free && !/clave/.test(e.message)) setTimeout(() => free && !listening && !busy && listenCloud('auto'), 2500);
+    }
   };
   mr.start(250);
   dbg('grabar: empieza ' + (mr.mimeType || type));
-  status(lang === 'es' ? 'Habla ahora · se para solo al callar' : 'Beszéljen most');
+  status(lang === 'auto' ? 'Manos libres · escuchando español o húngaro…' : lang === 'es' ? 'Habla ahora · se para solo al callar' : 'Beszéljen most');
   requestAnimationFrame(tick);
 }
 function doneNow() {
@@ -537,18 +545,45 @@ function stopCloud(me = cloud, cancel = false) {
   if (cancel && cloud === me) { cloud = null; listening = null; setMicUI(); }
   if (cancel) audioMode('playback');
 }
+// Idioma detectado por Whisper → 'es' o 'hu'. Si sale otro (le pasa a veces con
+// frases cortas), las lenguas romances cuentan como español y el resto como húngaro.
+function pickLang(detected, text) {
+  const d = String(detected || '').toLowerCase();
+  if (/^(es|spanish|castilian)/.test(d)) return {lang: 'es', sure: true};
+  if (/^(hu|hungarian)/.test(d)) return {lang: 'hu', sure: true};
+  if (/[őűŐŰ]/.test(text)) return {lang: 'hu', sure: false};
+  if (/[ñ¿¡]/.test(text)) return {lang: 'es', sure: false};
+  const romance = /^(pt|portuguese|it|italian|ca|catalan|gl|galician|fr|french|la|latin|ro|romanian)/.test(d);
+  return {lang: romance ? 'es' : 'hu', sure: false};
+}
+
 async function transcribe(blob, lang) {
-  const svc = STT[cfg.sttMode] || STT.groq;
+  if (lang === 'auto') {
+    const first = await transcribeOnce(blob, null);
+    const pick = pickLang(first.language, first.text);
+    dbg('idioma detectado: ' + first.language + ' → ' + pick.lang);
+    if (pick.sure) return {text: first.text, lang: pick.lang};
+    // detección dudosa: repetir forzando el idioma elegido para que el texto salga bien escrito
+    const again = await transcribeOnce(blob, pick.lang);
+    return {text: again.text, lang: pick.lang};
+  }
+  const one = await transcribeOnce(blob, lang);
+  return {text: one.text, lang};
+}
+
+async function transcribeOnce(blob, lang) {
+  let svc = STT[cfg.sttMode] || STT.groq;
+  if (!lang && cfg.sttMode === 'openai') svc = {url: svc.url, model: 'whisper-1'};
   const ext = /webm/.test(blob.type) ? 'webm' : /aac/.test(blob.type) ? 'aac' : 'm4a';
   const fd = new FormData();
   fd.append('file', blob, 'voz.' + ext);
   fd.append('model', svc.model);
-  fd.append('language', lang);
+  if (lang) fd.append('language', lang);
   // una frase de ejemplo orienta a Whisper hacia el idioma y la ortografía correctos
-  fd.append('prompt', lang === 'hu'
+  if (lang) fd.append('prompt', lang === 'hu'
     ? 'Szia! Hogy vagy? Köszönöm szépen, jól vagyok. Ez egy hétköznapi beszélgetés magyarul.'
     : 'Hola, ¿qué tal? Muy bien, gracias. Esto es una conversación normal en español.');
-  fd.append('response_format', 'json');
+  fd.append('response_format', lang ? 'json' : 'verbose_json');
   fd.append('temperature', '0');
   const r = await fetch(svc.url, {method: 'POST', headers: {Authorization: 'Bearer ' + cfg.sttKey.trim()}, body: fd});
   if (!r.ok) {
@@ -559,10 +594,11 @@ async function transcribe(blob, lang) {
     throw new Error(msg);
   }
   const d = await r.json();
-  return (d.text || '').trim();
+  return {text: (d.text || '').trim(), language: d.language || ''};
 }
 
 function listen(lang) {
+  if (lang === 'auto' && !useCloud()) { free = false; syncFree(); status('Manos libres necesita Groq u OpenAI en ⚙️ Ajustes → Reconocimiento de voz'); return; }
   if (useCloud()) { listenCloud(lang); return; }
   if (!SR) { status('Reconocimiento de voz no disponible'); return; }
   if (synth && (synth.speaking || synth.pending)) synth.cancel();
@@ -643,7 +679,7 @@ async function handle(text, from) {
   await speak(m.out, to);
   busy = false;
   nextLang = to; $('typeLang').value = to;
-  if (auto) listen(to); else status('Listo · siguiente turno: ' + (to === 'es' ? 'Español' : 'Magyar'));
+  if (free) listen('auto'); else if (auto) listen(to); else status('Listo · siguiente turno: ' + (to === 'es' ? 'Español' : 'Magyar'));
 }
 
 function render() {
@@ -676,8 +712,15 @@ document.addEventListener('click', e => {
 });
 
 function syncAuto() { $('auto').setAttribute('aria-pressed', auto); }
+function syncFree() { $('free').setAttribute('aria-pressed', free); }
+$('free').onclick = () => {
+  free = !free; syncFree();
+  if (free) { auto = false; syncAuto(); if (!busy) listen('auto'); }
+  else { stopListening(); status('Listo'); }
+};
 $('auto').onclick = () => {
   auto = !auto; syncAuto();
+  if (auto && free) { free = false; syncFree(); stopListening(); }
   if (auto && !listening && !busy) listen(nextLang);
   if (!auto) { stopListening(); status('Listo'); }
 };
