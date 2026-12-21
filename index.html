@@ -169,6 +169,29 @@ dialog .close{background:var(--ink);color:var(--bg);border-radius:12px;width:100
   </label>
   <label>Velocidad de lectura: <span id="rateVal">1.0</span>×<input type="range" id="rate" min="0.6" max="1.4" step="0.1" value="1"></label>
   <label class="check"><input type="checkbox" id="autoType" checked> Traducir el cuadro de texto solo, 2 s después de dejar de dictar o escribir</label>
+  <fieldset style="border:1px solid var(--line);border-radius:14px;padding:12px 12px 0;margin:0 0 14px">
+    <legend style="padding:0 6px;font-weight:600">Un idioma en cada oído</legend>
+    <label class="check"><input type="checkbox" id="split"> Separar: cada idioma suena solo en un auricular</label>
+    <label>Español suena en el auricular
+      <select id="esEar"><option value="left">Izquierdo (húngaro en el derecho)</option><option value="right">Derecho (húngaro en el izquierdo)</option></select>
+    </label>
+    <label>Servicio de voz para separar
+      <select id="ttsProv"><option value="elevenlabs">ElevenLabs (plan gratis, ~10.000 letras/mes)</option><option value="openai">OpenAI (usa la clave de OpenAI de arriba, de pago)</option></select>
+    </label>
+    <label id="elBox">Clave de ElevenLabs (se guarda solo en este móvil)
+      <input type="password" id="elKey" placeholder="sk_…" autocomplete="off" style="width:100%;min-height:44px;font-size:16px;border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:0 10px">
+      <span>Gratis: <a href="https://elevenlabs.io/app/settings/api-keys" target="_blank" rel="noopener">elevenlabs.io → API Keys</a> → «Create API Key».</span>
+    </label>
+    <label>Voz
+      <select id="elVoice">
+        <option value="EXAVITQu4vr4xnSDxMaL">Sarah (mujer)</option>
+        <option value="pNInz6obpgDQGcFmaJgB">Adam (hombre)</option>
+        <option value="XB0fDUnXU5powFXDhCwa">Charlotte (mujer)</option>
+        <option value="onwK4e9ZLuTAKqWW03F9">Daniel (hombre)</option>
+      </select>
+    </label>
+    <button type="button" class="chip" id="testEars" style="margin-bottom:12px">Probar los dos oídos</button>
+  </fieldset>
   <label class="check"><input type="checkbox" id="autoStop" checked> Traducir solo al callar (si lo quitas, solo traduce al pulsar «✓ Listo, traducir»)</label>
   <label class="check"><input type="checkbox" id="speakOn" checked> Leer en voz alta las traducciones</label>
   <label class="check"><input type="checkbox" id="speakEs" checked> Leer también lo traducido al español (lo que oyes tú)</label>
@@ -186,7 +209,7 @@ const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const synth = window.speechSynthesis;
 const LS = 'habla-beszelj';
-let cfg = {sttMode: IOS ? 'groq' : 'browser', sttKey:'', autoType:true, esVariant:'es-ES', voiceEs:'', voiceHu:'__google', rate:1, pause:2, autoStop:true, speakOn:true, speakEs:true};
+let cfg = {sttMode: IOS ? 'groq' : 'browser', sttKey:'', autoType:true, esVariant:'es-ES', voiceEs:'', voiceHu:'__google', rate:1, pause:2, autoStop:true, split:false, esEar:'left', ttsProv:'elevenlabs', elKey:'', elVoice:'EXAVITQu4vr4xnSDxMaL', speakOn:true, speakEs:true};
 try { Object.assign(cfg, JSON.parse(localStorage.getItem(LS) || '{}')); } catch {}
 const save = () => { try { localStorage.setItem(LS, JSON.stringify(cfg)); } catch {} };
 
@@ -313,8 +336,66 @@ function audioMode(type) {
   } catch (e) { dbg('audio: no se pudo ' + type); }
 }
 
+/* ---------- un idioma en cada oído ----------
+   La voz se descarga como MP3, se descodifica con Web Audio y se manda
+   solo al canal izquierdo o al derecho. */
+let actx = null;
+function audioCtx() {
+  if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+  if (actx.state === 'suspended') actx.resume();
+  return actx;
+}
+addEventListener('pointerdown', () => { if (cfg.split) audioCtx(); }, true);
+
+async function ttsBytes(text, lang) {
+  if (cfg.ttsProv === 'openai') {
+    if (!cfg.sttKey || cfg.sttMode !== 'openai') throw new Error('falta la clave de OpenAI');
+    const r = await fetch('https://api.openai.com/v1/audio/speech', {method: 'POST',
+      headers: {Authorization: 'Bearer ' + cfg.sttKey, 'Content-Type': 'application/json'},
+      body: JSON.stringify({model: 'gpt-4o-mini-tts', voice: 'alloy', input: text, response_format: 'mp3',
+        instructions: lang === 'hu' ? 'Speak natural Hungarian.' : 'Speak natural Spanish from Spain.'})});
+    if (!r.ok) throw new Error('OpenAI HTTP ' + r.status);
+    return r.arrayBuffer();
+  }
+  if (!cfg.elKey) throw new Error('falta la clave de ElevenLabs');
+  const r = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${cfg.elVoice}?output_format=mp3_44100_128`, {method: 'POST',
+    headers: {'xi-api-key': cfg.elKey, 'Content-Type': 'application/json'},
+    body: JSON.stringify({text, model_id: 'eleven_flash_v2_5', language_code: lang})});
+  if (!r.ok) {
+    let m = 'ElevenLabs HTTP ' + r.status;
+    try { const d = await r.json(); m += ' ' + (d.detail?.message || d.detail?.status || ''); } catch {}
+    if (r.status === 401) m = 'la clave de ElevenLabs no es válida o se acabó el saldo gratis del mes';
+    throw new Error(m);
+  }
+  return r.arrayBuffer();
+}
+
+async function speakEar(text, lang) {
+  const ctx = audioCtx();
+  const left = (lang === 'es') === (cfg.esEar === 'left');
+  dbg(`hablar ${lang} en oído ${left ? 'izquierdo' : 'derecho'} (${cfg.ttsProv})`);
+  const bytes = await ttsBytes(text, lang);
+  const buf = await new Promise((ok, ko) => ctx.decodeAudioData(bytes, ok, ko));
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  src.playbackRate.value = cfg.rate;
+  const mono = ctx.createGain();                 // mezclar a un canal…
+  mono.channelCount = 1; mono.channelCountMode = 'explicit'; mono.channelInterpretation = 'speakers';
+  const merger = ctx.createChannelMerger(2);     // …y meterlo solo en el oído elegido
+  src.connect(mono); mono.connect(merger, 0, left ? 0 : 1); merger.connect(ctx.destination);
+  await new Promise(res => { src.onended = res; src.start(); setTimeout(res, buf.duration / cfg.rate * 1000 + 1500); });
+  dbg('hablar en oído: fin');
+}
+
 async function speak(text, lang, fromTap = false) {
   audioMode('playback');
+  if (cfg.split && cfg.speakOn && (lang === 'hu' || cfg.speakEs)) {
+    if (synth && (synth.speaking || synth.pending)) synth.cancel();
+    if (IOS && !fromTap) await wait(500);
+    status(lang === 'hu' ? 'Leyendo en húngaro (un oído)…' : 'Leyendo en español (un oído)…');
+    try { await speakEar(text, lang); return; }
+    catch (e) { dbg('oído separado falló: ' + (e.message || e)); status('No se pudo separar por oídos: ' + (e.message || e) + '. Uso la voz normal.'); await wait(1200); }
+  }
   if (!cfg.speakOn || (lang === 'es' && !cfg.speakEs)) return;
   if (cfg[lang === 'es' ? 'voiceEs' : 'voiceHu'] === '__google') {
     if (synth && (synth.speaking || synth.pending)) synth.cancel();
@@ -644,6 +725,19 @@ const keyHelp = () => {
 $('sttMode').value = cfg.sttMode; $('sttKey').value = cfg.sttKey; keyHelp();
 $('sttMode').onchange = () => { cfg.sttMode = $('sttMode').value; save(); keyHelp(); };
 $('sttKey').onchange = $('sttKey').oninput = () => { cfg.sttKey = $('sttKey').value.trim(); save(); if (cfg.sttKey) { warns.splice(0, warns.length, ...warns.filter(w => !w.includes('Groq'))); showWarns(); } };
+for (const id of ['split', 'esEar', 'ttsProv', 'elKey', 'elVoice']) {
+  const el = $(id), isBox = el.type === 'checkbox';
+  isBox ? el.checked = cfg[id] : el.value = cfg[id];
+  el.onchange = el.oninput = () => { cfg[id] = isBox ? el.checked : el.value.trim(); save(); $('elBox').style.display = cfg.ttsProv === 'openai' ? 'none' : ''; };
+}
+$('elBox').style.display = cfg.ttsProv === 'openai' ? 'none' : '';
+$('testEars').onclick = async () => {
+  audioCtx(); audioMode('playback');
+  const was = cfg.split; cfg.split = true;
+  await speak('Esto es español.', 'es', true);
+  await speak('Ez magyar.', 'hu', true);
+  cfg.split = was; status('Listo');
+};
 $('autoStop').checked = cfg.autoStop;
 $('autoStop').onchange = () => { cfg.autoStop = $('autoStop').checked; save(); };
 $('done').onclick = doneNow;
