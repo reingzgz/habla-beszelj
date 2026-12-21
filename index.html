@@ -49,6 +49,8 @@ header h1 span{color:var(--es)}header h1 b{color:var(--hu)}
 
 /* controles */
 .ctl{border-top:1px solid var(--line);padding:10px 14px 14px;display:grid;gap:10px;background:var(--bg)}
+.done{display:none;width:100%;min-height:64px;border-radius:18px;background:var(--es2);color:#1a1400;font-size:20px;font-weight:700;font-family:"Space Grotesk",sans-serif;box-shadow:0 4px 14px #0004}
+.done.show{display:block}
 .status{text-align:center;font-size:14px;color:var(--mute);min-height:21px}
 .mics{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .mic{border-radius:22px;min-height:92px;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-weight:600;position:relative;transition:transform .15s}
@@ -123,6 +125,7 @@ dialog .close{background:var(--ink);color:var(--bg);border-radius:12px;width:100
 
   <section class="ctl">
     <div class="status" id="status">Listo</div>
+    <button class="done" id="done" type="button">✓ Listo, traducir</button>
     <div class="mics">
       <button class="mic es" data-lang="es"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/></svg>Español<small>Tú hablas → húngaro</small></button>
       <button class="mic hu" data-lang="hu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/></svg>Magyar<small>Ő beszél → español</small></button>
@@ -166,6 +169,7 @@ dialog .close{background:var(--ink);color:var(--bg);border-radius:12px;width:100
   </label>
   <label>Velocidad de lectura: <span id="rateVal">1.0</span>×<input type="range" id="rate" min="0.6" max="1.4" step="0.1" value="1"></label>
   <label class="check"><input type="checkbox" id="autoType" checked> Traducir el cuadro de texto solo, 2 s después de dejar de dictar o escribir</label>
+  <label class="check"><input type="checkbox" id="autoStop" checked> Traducir solo al callar (si lo quitas, solo traduce al pulsar «✓ Listo, traducir»)</label>
   <label class="check"><input type="checkbox" id="speakOn" checked> Leer en voz alta las traducciones</label>
   <label class="check"><input type="checkbox" id="speakEs" checked> Leer también lo traducido al español (lo que oyes tú)</label>
   <p class="help"><b>Auriculares Bluetooth:</b> conéctalos antes de abrir la app. El micrófono y la voz salen por los auriculares. Con <i>Botón de auriculares</i> activado: play/pausa = hablar en el turno siguiente, ⏭ = Magyar, ⏮ = Español (depende del modelo de auricular).</p>
@@ -182,7 +186,7 @@ const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const synth = window.speechSynthesis;
 const LS = 'habla-beszelj';
-let cfg = {sttMode: IOS ? 'groq' : 'browser', sttKey:'', autoType:true, esVariant:'es-ES', voiceEs:'', voiceHu:'__google', rate:1, pause:2, speakOn:true, speakEs:true};
+let cfg = {sttMode: IOS ? 'groq' : 'browser', sttKey:'', autoType:true, esVariant:'es-ES', voiceEs:'', voiceHu:'__google', rate:1, pause:2, autoStop:true, speakOn:true, speakEs:true};
 try { Object.assign(cfg, JSON.parse(localStorage.getItem(LS) || '{}')); } catch {}
 const save = () => { try { localStorage.setItem(LS, JSON.stringify(cfg)); } catch {} };
 
@@ -333,6 +337,8 @@ async function speak(text, lang, fromTap = false) {
 
 /* ---------- reconocimiento de voz ---------- */
 function setMicUI() {
+  $('done').classList.toggle('show', !!listening);
+  $('done').textContent = listening === 'hu' ? '✓ Kész · fordítás' : '✓ Listo, traducir';
   document.querySelectorAll('.mic').forEach(b => b.classList.toggle('on', b.dataset.lang === listening));
 }
 // Cada escucha usa su propio objeto; al cortar una, se le quitan los avisos
@@ -397,7 +403,7 @@ async function listenCloud(lang) {
     if (Date.now() - t0 < 400) floor = Math.max(floor, rms * 1.5);        // ruido de fondo al empezar
     if (rms > Math.max(0.02, floor * 2)) { if (!spoke) { spoke = true; dbg('grabar: voz'); status(lang === 'es' ? 'Te oigo…' : 'Hallom…'); } lastVoice = Date.now(); }
     const now = Date.now();
-    if ((spoke && now - lastVoice > cfg.pause * 1000) || now - t0 > 30000 || (!spoke && now - t0 > 12000)) { stopCloud(me); return; }
+    if ((cfg.autoStop && spoke && now - lastVoice > cfg.pause * 1000) || now - t0 > (cfg.autoStop ? 30000 : 90000) || (cfg.autoStop && !spoke && now - t0 > 12000)) { stopCloud(me); return; }
     requestAnimationFrame(tick);
   };
 
@@ -406,7 +412,7 @@ async function listenCloud(lang) {
     try { ac.close(); } catch {}
     if (cloud === me) { cloud = null; listening = null; setMicUI(); }
     if (me.cancel) return;
-    if (!spoke) { status(lang === 'es' ? 'No he oído nada. Pulsa y habla otra vez.' : 'Nem hallottam semmit.'); if (auto && silentTries++ < 4) listenCloud(lang); return; }
+    if (!spoke && !(me.manual && Date.now() - t0 > 700)) { status(lang === 'es' ? 'No he oído nada. Pulsa y habla otra vez.' : 'Nem hallottam semmit.'); if (auto && silentTries++ < 4) listenCloud(lang); return; }
     silentTries = 0;
     const blob = new Blob(chunks, {type: mr.mimeType || type || 'audio/mp4'});
     dbg(`grabar: ${(blob.size / 1024).toFixed(0)} KB ${blob.type}`);
@@ -422,6 +428,10 @@ async function listenCloud(lang) {
   dbg('grabar: empieza ' + (mr.mimeType || type));
   status(lang === 'es' ? 'Habla ahora · se para solo al callar' : 'Beszéljen most');
   requestAnimationFrame(tick);
+}
+function doneNow() {
+  if (cloud) { dbg('botón traducir'); cloud.manual = true; stopCloud(cloud); }
+  else if (rec) { dbg('botón traducir'); try { rec.stop(); } catch {} }
 }
 function stopCloud(me = cloud, cancel = false) {
   if (!me || me.stopped) return;
@@ -484,7 +494,7 @@ function listen(lang) {
     showLive(heard, lang);
     // tras 1,5 s sin palabras nuevas damos la frase por terminada
     clearTimeout(silenceT);
-    silenceT = setTimeout(() => { dbg('escucha: silencio, cierro'); finish(); }, cfg.pause * 1000);
+    if (cfg.autoStop) silenceT = setTimeout(() => { dbg('escucha: silencio, cierro'); finish(); }, cfg.pause * 1000);
   };
   let noText = false;
   r.onerror = e => {
@@ -559,7 +569,7 @@ function render() {
 /* ---------- eventos ---------- */
 document.addEventListener('click', e => {
   const mic = e.target.closest('.mic');
-  if (mic) { const l = mic.dataset.lang; if (listening === l && cloud) { dbg('cerrar a mano'); stopCloud(cloud); } else if (listening === l && rec) { dbg('cerrar a mano'); try { rec.stop(); } catch {} } else listen(l); return; }
+  if (mic) { const l = mic.dataset.lang; if (listening === l) doneNow(); else listen(l); return; }
   const p = e.target.closest('[data-play]');
   if (p) { const m = history[+p.dataset.play]; speak(m.out, other(m.from), true).then(() => status('Listo')); return; }
   const c = e.target.closest('[data-copy]');
@@ -616,6 +626,9 @@ const keyHelp = () => {
 $('sttMode').value = cfg.sttMode; $('sttKey').value = cfg.sttKey; keyHelp();
 $('sttMode').onchange = () => { cfg.sttMode = $('sttMode').value; save(); keyHelp(); };
 $('sttKey').onchange = $('sttKey').oninput = () => { cfg.sttKey = $('sttKey').value.trim(); save(); if (cfg.sttKey) { warns.splice(0, warns.length, ...warns.filter(w => !w.includes('Groq'))); showWarns(); } };
+$('autoStop').checked = cfg.autoStop;
+$('autoStop').onchange = () => { cfg.autoStop = $('autoStop').checked; save(); };
+$('done').onclick = doneNow;
 $('speakOn').onchange = () => { cfg.speakOn = $('speakOn').checked; save(); };
 $('speakEs').onchange = () => { cfg.speakEs = $('speakEs').checked; save(); };
 
