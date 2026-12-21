@@ -300,7 +300,21 @@ async function speakGoogle(text, lang) {
   dbg('hablar google: fin');
 }
 
+/* ---------- salida de audio (iPhone) ----------
+   Mientras se graba, iOS pone el audio en modo "llamada" y luego deja la voz
+   en el altavoz del móvil. Con navigator.audioSession (Safari 16.4+) le
+   decimos que ahora solo reproducimos, y el sonido vuelve a los auriculares. */
+function audioMode(type) {
+  try {
+    if (navigator.audioSession && navigator.audioSession.type !== type) {
+      navigator.audioSession.type = type;
+      dbg('audio: ' + type);
+    }
+  } catch (e) { dbg('audio: no se pudo ' + type); }
+}
+
 async function speak(text, lang, fromTap = false) {
+  audioMode('playback');
   if (!cfg.speakOn || (lang === 'es' && !cfg.speakEs)) return;
   if (cfg[lang === 'es' ? 'voiceEs' : 'voiceHu'] === '__google') {
     if (synth && (synth.speaking || synth.pending)) synth.cancel();
@@ -379,6 +393,7 @@ async function listenCloud(lang) {
   listening = lang; setMicUI();
   status(lang === 'es' ? 'Abriendo micrófono…' : 'Mikrofon…');
   let stream;
+  audioMode('play-and-record');
   try { stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true}}); }
   catch (e) { dbg('grabar: sin permiso ' + e.name); cloud = null; listening = null; setMicUI(); status('Permiso de micrófono denegado: en Safari pulsa aA → Ajustes del sitio web → Micrófono → Permitir'); return; }
   if (cloud !== me) { stream.getTracks().forEach(t => t.stop()); return; }
@@ -408,7 +423,8 @@ async function listenCloud(lang) {
   };
 
   mr.onstop = async () => {
-    stream.getTracks().forEach(t => t.stop());   // soltar el micrófono para que la voz salga por el altavoz
+    stream.getTracks().forEach(t => t.stop());   // soltar el micrófono
+    audioMode('playback');                       // y devolver el sonido a los auriculares
     try { ac.close(); } catch {}
     if (cloud === me) { cloud = null; listening = null; setMicUI(); }
     if (me.cancel) return;
@@ -438,6 +454,7 @@ function stopCloud(me = cloud, cancel = false) {
   me.stopped = true; me.cancel = cancel;
   try { me.mr && me.mr.state !== 'inactive' ? me.mr.stop() : me.stream?.getTracks().forEach(t => t.stop()); } catch {}
   if (cancel && cloud === me) { cloud = null; listening = null; setMicUI(); }
+  if (cancel) audioMode('playback');
 }
 async function transcribe(blob, lang) {
   const svc = STT[cfg.sttMode] || STT.groq;
@@ -520,6 +537,7 @@ function listen(lang) {
     silentTries = 0;
     status(gotAudio ? 'No he entendido nada. Pulsa y habla otra vez, más cerca.' : 'El micrófono no llegó a abrirse. Pulsa otra vez.');
   };
+  audioMode('play-and-record');
   try { r.start(); dbg('escucha: pedida ' + r.lang); }
   catch (err) { dbg('escucha: no arranca ' + err.message); status('No se pudo abrir el micrófono. Pulsa otra vez.'); rec = null; listening = null; setMicUI(); }
 }
@@ -607,7 +625,7 @@ $('vChat').onclick = () => setView(false);
 $('vFace').onclick = () => setView(true);
 
 /* ---------- ajustes ---------- */
-$('openSet').onclick = () => { fillVoices(); $('diag').textContent = [navigator.userAgent, 'SR=' + !!SR + ' voces=' + (synth ? synth.getVoices().length : 0) + ' hu=' + voicesFor('hu').length, ...dlog].join('\n'); $('set').showModal(); };
+$('openSet').onclick = () => { fillVoices(); $('diag').textContent = [navigator.userAgent, 'SR=' + !!SR + ' audioSession=' + (navigator.audioSession ? navigator.audioSession.type : 'no') + ' voces=' + (synth ? synth.getVoices().length : 0) + ' hu=' + voicesFor('hu').length, ...dlog].join('\n'); $('set').showModal(); };
 $('closeSet').onclick = () => $('set').close();
 $('esVariant').value = cfg.esVariant; $('rate').value = cfg.rate; $('rateVal').textContent = (+cfg.rate).toFixed(1);
 $('speakOn').checked = cfg.speakOn; $('autoType').checked = cfg.autoType;
